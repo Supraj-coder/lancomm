@@ -266,6 +266,11 @@ class Node extends EventEmitter {
       if (now - l.seen > LINK_DEAD_MS) l.socket.destroy();
       else writeFrame(l.socket, { t: 'ping' });
     }
+    // Straight to the addresses someone added and the people seen lately, for networks that
+    // carry connections but drop the packets devices announce themselves with.
+    const linked = new Set([...this.links.keys()].map((id) => this.state.people[id]?.ip));
+    for (const ip of this.state.settings.addresses || []) if (!linked.has(ip)) this.dial(ip, this.tcpPorts[0]);
+    for (const [id, p] of Object.entries(this.state.people)) if (!this.links.has(id) && p.ip && now - p.seen < 864e5) this.dial(p.ip, p.port);
     let changed = false;
     for (const [id, h] of this.heard) {
       if (now - h.last > 30000) { this.heard.delete(id); changed = true; }

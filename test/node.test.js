@@ -311,6 +311,14 @@ test('a download cut off by closing the app starts again', async (t) => {
   await until(() => b.fileState(m.id).state === 'here');
 });
 
+test('someone known is reconnected to without any announcement', async (t) => {
+  const [a, b] = await Promise.all(['A', 'B'].map((n) => person(t, n)));
+  await link(a, b);
+  a.links.get(b.me.id).socket.destroy();
+  await until(() => !a.links.size && !b.links.size);
+  await until(() => a.links.size && b.links.size, 15000);
+});
+
 test('a forged or altered message is dropped', async (t) => {
   const [a, b, c] = await Promise.all(['A', 'B', 'C'].map((n) => person(t, n)));
   await link(a, b);
