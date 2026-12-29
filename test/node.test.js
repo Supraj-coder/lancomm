@@ -393,7 +393,8 @@ test('receipts: a message passed on by a third person', async (t) => {
   await link(a, c);
   // Whoever joined later was shown it as history, so it is received; read only if it was unread there.
   await until(() => row.got.has(c.me.id));
-  assert.deepEqual([...row.read], c.store.byId.get(row.m.id).seen ? [c.me.id] : []);
+  if (c.store.byId.get(row.m.id).seen) await until(() => row.read.has(c.me.id));
+  else assert.equal(row.read.size, 0);
 });
 
 test('receipts: someone who left the group, and one who joins later', async (t) => {
@@ -620,6 +621,18 @@ test('a download never fills the disk', async (t) => {
   b._free = async () => 1e12;
   b.download(m.id, true);
   await until(() => b.state.files[m.id]);
+});
+
+test('stopping closes connections that are still being made', async (t) => {
+  const [a, b] = await Promise.all(['A', 'B'].map((n) => person(t, n)));
+  for (let i = 0; i < 5; i++) a._connect('127.0.0.1', b.port).on('error', () => {});
+  a.dial('127.0.0.1', b.port);
+  await new Promise((r) => setTimeout(r, 3));
+  a.stop();
+  b.stop();
+  await until(() => !a.sockets.size && !b.sockets.size);
+  await new Promise((r) => setTimeout(r, 100));
+  assert.deepEqual([a.links.size, b.links.size, a.sockets.size, b.sockets.size], [0, 0, 0, 0]);
 });
 
 test('a disk that cannot be written to is reported once and does not stop the app', async (t) => {

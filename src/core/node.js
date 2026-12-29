@@ -70,6 +70,7 @@ class Node extends EventEmitter {
   _clear() {
     this.stopped = false;
     this.boot = crypto.randomUUID();
+    this.sockets = new Set(); // every open connection
     this.links = new Map(); // peer id -> { socket, boot, initiator, seen }
     this.dials = new Map(); // address -> { busy, next, wait }
     this.dead = new Set(); // files that could not be had, not to be tried again unless asked for
@@ -127,7 +128,7 @@ class Node extends EventEmitter {
     clearTimeout(this.lateTimer);
     (this.timers || []).forEach(clearInterval);
     if (this.discovery) this.discovery.stop();
-    for (const l of this.links.values()) l.socket.destroy();
+    for (const socket of this.sockets) socket.destroy(); // also those still being made, and files on their way
     this.server.close();
     this.store.close();
   }
@@ -168,8 +169,16 @@ class Node extends EventEmitter {
     });
   }
 
+  _keepTrack(socket) {
+    if (this.stopped) return void socket.destroy();
+    const all = this.sockets;
+    all.add(socket);
+    socket.once('close', () => all.delete(socket));
+  }
+
   _connect(ip, port) {
     const socket = tls.connect({ host: ip, port, key: this.me.key, cert: this.me.cert, rejectUnauthorized: false, minVersion: 'TLSv1.3' });
+    this._keepTrack(socket);
     socket.setNoDelay(true);
     socket.setTimeout(6000, () => { if (!socket.ready) socket.destroy(new Error('timed out')); });
     socket.once('secureConnect', () => { socket.ready = true; socket.setTimeout(0); });
@@ -177,8 +186,10 @@ class Node extends EventEmitter {
   }
 
   _accepted(socket) {
-    socket.setNoDelay(true);
     socket.on('error', () => {});
+    this._keepTrack(socket);
+    if (this.stopped) return;
+    socket.setNoDelay(true);
     const id = peerIdOfSocket(socket);
     if (!id) return socket.destroy();
     if (id === this.me.id) { this._hello(socket); return readFrames(socket, (f) => this._twin(socket, f)); }

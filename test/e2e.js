@@ -167,8 +167,9 @@ const audio = (a) => a.run(`let out = []; for (const p of Calls.mine?.peers.valu
   await goTo(a, 'Everyone');
   const began = Date.now();
   await c.run(`for (let i = 1; i <= 600; i++) await lan.sendText('everyone', 'line ' + i)`);
+  const sent = Date.now() - began;
   await until('600 messages at once are shown', sees(a, 'line 600'));
-  console.log(`     in ${Date.now() - began} ms, ${await a.run('return rows.length')} kept on screen`);
+  console.log(`     in ${Date.now() - began} ms, of which sending ${sent}, ${await a.run('return rows.length')} kept on screen`);
   assert.ok(Date.now() - began < 8000);
   await until('and read', async () => !(await everyone()));
   await a.run(`$('log').scrollTop = 0`);

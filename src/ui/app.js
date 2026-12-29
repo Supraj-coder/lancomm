@@ -494,13 +494,29 @@ $('search').oninput = drawSidebar;
 
 // ---- news from the network ----
 
+// News comes in bursts, so it is drawn together: a few changed rows by themselves, else the
+// whole log. On a slow computer the pause grows with the time drawing takes, to leave it room.
+const stale = new Set();
+let whole = false;
+let pause = 40;
+function redrawSoon(id) {
+  if (id) stale.add(id); else whole = true;
+  redrawSoon.timer ??= setTimeout(redraw, pause);
+}
 async function redraw() {
-  redraw.timer = null;
-  rows.sort((x, y) => x.at - y.at);
-  // A room left open for days must not grow without end; scrolling up fetches the rest again.
-  if (near && rows.length > 300) { rows = rows.slice(-200); oldest = false; }
-  drawLog();
-  await seen();
+  const began = performance.now();
+  redrawSoon.timer = null;
+  const [all, ids] = [whole || stale.size > 8, [...stale]];
+  whole = false;
+  stale.clear();
+  if (all) {
+    rows.sort((x, y) => x.at - y.at);
+    // A room left open for days must not grow without end; scrolling up fetches the rest again.
+    if (near && rows.length > 300) { rows = rows.slice(-200); oldest = false; }
+    drawLog();
+  } else ids.forEach(redrawRow);
+  pause = Math.min(Math.max(40, (performance.now() - began) * 4), 1000);
+  if (all) await seen();
 }
 
 lan.on(async (type, a, b) => {
@@ -515,7 +531,7 @@ lan.on(async (type, a, b) => {
   if (type === 'signal') return Calls.signal(a, b).catch((e) => console.error('call', e));
   if (type === 'online') return Calls.online(a);
   if (type === 'offline') return Calls.offline(a);
-  if (type === 'receipts') { for (const x of a) { const r = rows.find((y) => y.id === x.id); if (r) { Object.assign(r, x); redrawRow(x.id); } } return; }
+  if (type === 'receipts') { for (const x of a) { const r = rows.find((y) => y.id === x.id); if (r) { Object.assign(r, x); redrawSoon(x.id); } } return; }
   if (type === 'file') { const r = rows.find((x) => x.id === a.id); if (r) { r.file = a.file; redrawRow(a.id); } return; }
   if (type === 'message') {
     if (a.kind === 'delete') {
@@ -524,7 +540,7 @@ lan.on(async (type, a, b) => {
       rows.push(a);
     }
     // Drawn together: someone new here is sent weeks of messages at once.
-    if (a.room === room) redraw.timer ??= setTimeout(redraw, 50);
+    if (a.room === room) redrawSoon();
     refresh.timer ??= setTimeout(() => { refresh.timer = null; refresh(); }, 80);
   }
 });
