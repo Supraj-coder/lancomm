@@ -584,8 +584,8 @@ test('file names cannot leave the folder; subnets are worked out', () => {
   assert.equal(safeFileName('..\\..\\evil.exe'), 'evil.exe');
   assert.equal(safeFileName('con.txt'), '_con.txt');
   assert.equal(safeFileName('...'), 'file');
-  const s = subnet({ address: '192.168.29.214', netmask: '255.255.255.0' });
-  assert.equal(s.broadcast, '192.168.29.255');
+  const s = subnet({ address: '192.168.7.214', netmask: '255.255.255.0' });
+  assert.equal(s.broadcast, '192.168.7.255');
   assert.equal(s.hosts.length, 253);
   assert.equal(subnet({ address: '10.1.2.3', netmask: '255.0.0.0' }).broadcast, '10.255.255.255');
   assert.equal(subnet({ address: '10.1.2.3', netmask: '255.0.0.0' }).hosts.length, 253);
