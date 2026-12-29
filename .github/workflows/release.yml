@@ -24,6 +24,9 @@ jobs:
 
   desktop:
     needs: version
+    strategy:
+      matrix:
+        system: [win, mac, linux]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -31,11 +34,13 @@ jobs:
       - uses: actions/setup-node@v7
         with: { node-version: 24, cache: npm }
       - run: npm ci
-      - run: sudo apt-get install -yq nsis || (sudo apt-get update -q && sudo apt-get install -yq nsis)
-      - run: build/tools.sh
-      - run: npm run build
+      - if: matrix.system == 'win'
+        run: sudo apt-get install -yq nsis || (sudo apt-get update -q && sudo apt-get install -yq nsis)
+      - if: matrix.system == 'mac'
+        run: build/tools.sh
+      - run: npm run build -- ${{ matrix.system }}
       - uses: actions/upload-artifact@v7
-        with: { name: desktop, path: dist/, compression-level: 0 }
+        with: { name: "desktop-${{ matrix.system }}", path: dist/, compression-level: 0 }
 
   android:
     needs: version
@@ -73,7 +78,7 @@ jobs:
       - uses: actions/setup-node@v7
         with: { node-version: 24 }
       - uses: actions/download-artifact@v8
-        with: { name: desktop, path: dist }
+        with: { name: desktop-win, path: dist }
       - name: Install it
         shell: pwsh
         run: |
@@ -98,7 +103,7 @@ jobs:
       - uses: actions/setup-node@v7
         with: { node-version: 24 }
       - uses: actions/download-artifact@v8
-        with: { name: desktop, path: dist }
+        with: { name: desktop-mac, path: dist }
       - run: unzip -q dist/*Mac-Apple-silicon.zip -d app && codesign --verify --deep --strict app/LANComm.app
       - run: node test/e2e.js "$PWD/app/LANComm.app/Contents/MacOS/LANComm"
 
@@ -111,7 +116,7 @@ jobs:
       - uses: actions/setup-node@v7
         with: { node-version: 24 }
       - uses: actions/download-artifact@v8
-        with: { name: desktop, path: dist }
+        with: { name: desktop-linux, path: dist }
       - run: sudo apt-get install -yq ./dist/*Ubuntu.deb || (sudo apt-get update -q && sudo apt-get install -yq ./dist/*Ubuntu.deb)
       - run: xvfb-run -a node test/e2e.js /opt/LANComm/lancomm
 

@@ -30,7 +30,8 @@ This computer's firewall must let others reach that address. Installing the Ubun
 - **Nobody hosts**: when two copies meet, each sends what the other lacks from the last 30 days (3000 messages a
   conversation). So a message waits on the sender's device, and group or Everyone posts also spread through
   whoever is online. New group members see that history too.
-- **Deleting**: a group's owner deletes it for every member, and any member can leave; both are signed and passed on
+- **Deleting**: every chat has the same Delete button. A group's owner deletes it for every member; for anyone else it means
+  leaving, and the group goes from their device; both are signed and passed on
   by whoever is online, so they reach people who were away. A chat is deleted on one device only. Removing a person hides
   them on one device and refuses their direct messages, files and calls until they are restored in Settings. A message can be
   taken back by its author everywhere.

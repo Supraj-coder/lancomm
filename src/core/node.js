@@ -415,13 +415,14 @@ class Node extends EventEmitter {
       const mine = g.members.includes(this.me.id);
       this.state.groups[g.id] = {
         id: g.id, rev: g.rev, name: g.name, members: g.members, names: g.names, former: g.former, deleted: !!g.deleted, key: g.key, sig: g.sig,
-        joined: old?.members.includes(this.me.id) ? old.joined : Date.now(), hidden: old?.hidden && !mine,
+        joined: old?.members.includes(this.me.id) ? old.joined : Date.now(), hidden: !mine,
         left: Object.fromEntries(Object.entries(old?.left || {}).filter(([, l]) => l.rev >= g.rev)),
       };
       g.members.forEach((id, i) => {
         if (id !== this.me.id && !this.state.people[id]) this.state.people[id] = { name: cleanName(g.names[i]) || 'Someone', host: '', platform: '', ip: '', port: 0, seen: 0 };
       });
-      if (g.deleted) this._forget(g.id);
+      // Deleted, left or removed from: in each case the group goes from this device.
+      if (g.deleted || !mine) this._forget(g.id);
       changed = true;
     }
     const now = this.state.groups[g.id];

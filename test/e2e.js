@@ -125,7 +125,8 @@ const audio = (a) => a.run(`let out = []; for (const p of Calls.mine?.peers.valu
   await c.run(`const li = [...document.querySelectorAll('#log li.mine')].find((x) => x.textContent.includes('A slip')); li.querySelector('.time button').click(); $('confirmYes').click();`);
   await until('a message taken back disappears for others', async () => !(await sees(a, 'A slip of the finger')()));
   await b.run(`$('removeBtn').click()`);
-  assert.equal(await b.run(`return $('confirmYes').textContent`), 'Leave');
+  assert.equal(await b.run(`return $('confirmYes').textContent`), 'Delete group');
+  await sleep(200); await b.shot('member-delete.png');
   await b.run(`$('confirmYes').click()`);
   await until('Bilal leaves the group', () => b.run(`return !view.groups.length && room === 'everyone'`));
   await until('and the others see it', () => c.run(`return view.groups[0].members.length === 2`));

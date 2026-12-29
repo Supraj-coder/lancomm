@@ -129,7 +129,8 @@ test('groups: members only, and a removed member gets nothing more', async (t) =
   await until(() => c.state.groups[g].rev === 2 && b.state.groups[g].rev === 2);
   b.sendText(g, 'two');
   await until(() => texts(a, g).length === 2);
-  assert.deepEqual(texts(c, g), ['one']);
+  assert.deepEqual(texts(c, g), []);
+  assert.equal(c.view().groups.length, 0);
   assert.throws(() => c.sendText(g, 'three'));
   assert.throws(() => b.saveGroup({ id: g, name: 'Mine', members: [] }));
 });
@@ -229,9 +230,9 @@ test('someone removed while away learns of it', async (t) => {
   await until(() => !a.links.size && !b.links.size);
   a.saveGroup({ id: g, name: 'Team', members: [] });
   await link(a, b);
-  await until(() => b.view().groups[0].active === false);
-  b.removeRoom(g);
-  assert.equal(b.view().groups.length, 0);
+  await until(() => b.view().groups.length === 0);
+  a.saveGroup({ id: g, name: 'Team', members: [b.me.id] });
+  await until(() => b.view().groups.length === 1);
 });
 
 test('a deleted chat stays deleted here and is kept by the other person', async (t) => {

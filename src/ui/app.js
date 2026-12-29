@@ -66,7 +66,7 @@ function drawSidebar() {
   nav.replaceChildren(
     match('everyone') ? roomButton('everyone', 'Everyone', `${view.people.filter((p) => p.status === 'online').length + 1} online`, '') : '',
     el('h2', {}, 'Groups', el('button', { type: 'button', className: 'link', textContent: 'New group', onclick: () => editGroup(null) })),
-    ...view.groups.filter((g) => match(g.name)).sort((a, b) => latest(b.id) - latest(a.id)).map((g) => roomButton(g.id, g.name, g.active ? people(g.members.length) : 'You were removed', '', !g.active)),
+    ...view.groups.filter((g) => match(g.name)).sort((a, b) => latest(b.id) - latest(a.id)).map((g) => roomButton(g.id, g.name, g.active ? people(g.members.length) : '', '', !g.active)),
     el('h2', {}, `People (${online} online)`),
     ...list.map((p) => {
       const sub = p.status === 'blocked' ? 'Blocked by a firewall' : [p.host, p.ip].filter(Boolean).join(', ');
@@ -89,9 +89,7 @@ function drawHead() {
   $('editGroup').hidden = !g?.mine;
   const active = !g || g.active;
   $('composer').hidden = !active;
-  const remove = g?.mine ? 'Delete group' : g?.active ? 'Leave' : g || p ? 'Remove' : 'Clear';
-  $('removeBtn').textContent = remove;
-  $('removeBtn').hidden = !g && !p && !rows.length;
+    $('removeBtn').hidden = !g && !p && !rows.length;
   const here = Calls.mine?.room === room;
   const others = Calls.inRoom(room).length;
   $('callBtn').hidden = here || !active;
@@ -233,7 +231,7 @@ async function refresh() {
   if (had && !group(room)) {
     // Deleted by its owner, or left.
     Calls.closed(room);
-    if (!refresh.mine) toast(`The group ${had.name} was deleted.`);
+    if (!refresh.mine) toast(`${had.name} was deleted, or you were removed from it.`);
     const list = inList();
     await openRoom('everyone');
     if (list) showList();
@@ -280,10 +278,9 @@ $('removeBtn').onclick = async () => {
   const name = roomName(id);
   const [title, text, yes, act] = g?.mine
     ? [`Delete ${name}?`, 'The group and its messages are removed for every member. Files people already received stay in their Downloads.', 'Delete group', lan.deleteGroup]
-    : g?.active ? [`Leave ${name}?`, 'The group and its messages are removed from this device. The others are told you left.', 'Leave', lan.leaveGroup]
-      : g ? [`Remove ${name}?`, 'It is removed from this device.', 'Remove', lan.removeRoom]
-        : p ? [`Remove ${name}?`, `Remove person takes ${name} off your list and stops their messages and calls to you, until you restore them in Settings. Delete chat only clears this conversation. Both are on this device only.`, 'Remove person', () => lan.removePerson(p.id)]
-          : ['Clear the messages to everyone?', 'They are removed from this device only.', 'Clear', lan.removeRoom];
+    : g ? [`Delete ${name}?`, 'You leave the group, and it and its messages are removed from this device. The other members keep it: only the person who made it can delete it for everyone.', 'Delete group', lan.leaveGroup]
+        : p ? [`Delete chat or remove ${name}?`, `Remove person takes ${name} off your list and stops their messages and calls to you, until you restore them in Settings. Delete chat only clears this conversation. Both are on this device only.`, 'Remove person', () => lan.removePerson(p.id)]
+          : ['Delete the messages to everyone?', 'They are removed from this device only.', 'Delete', lan.removeRoom];
   const answer = await confirmed(title, text, yes, p ? 'Delete chat' : '');
   if (!answer) return;
   refresh.mine = true;
