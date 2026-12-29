@@ -120,6 +120,11 @@ const audio = (a) => a.run(`let out = []; for (const p of Calls.mine?.peers.valu
   for (const x of [a, b, c]) await until(`${x.name} hears both others`, async () => (await audio(x)).filter((v) => v.state === 'connected' && v.energy > 0.0001).length === 2);
   await say(c, 'Joining from my desk'); await until('chat works during the call', sees(a, 'Joining from my desk'));
   await a.shot('group-call.png');
+  const at = (width, height, mobile) => a.cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
+  await at(1080, 720, false); await sleep(200); await a.shot('wide.png');
+  await at(400, 780, true); await sleep(200); await a.shot('narrow.png');
+  await a.run('showList()'); await sleep(200); await a.shot('narrow-list.png');
+  await a.run(`document.body.classList.remove('list')`); await a.cdp('Emulation.clearDeviceMetricsOverride', {});
   await a.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] }); await sleep(200); await a.shot('dark.png');
   await a.cdp('Emulation.setEmulatedMedia', { features: [] });
   await a.run(`Calls.leave()`);

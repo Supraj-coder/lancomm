@@ -7,6 +7,22 @@ const el = (tag, props = {}, ...kids) => {
   return e;
 };
 
+const icon = (name) => {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('class', 'icon');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.append(document.createElementNS('http://www.w3.org/2000/svg', 'use'));
+  svg.firstChild.setAttribute('href', `#i-${name}`);
+  return svg;
+};
+// A person keeps one colour everywhere, taken from their id.
+const face = (id, name, status) => el('span', { className: `face ${id ? `c${parseInt(id.slice(0, 6), 16) % 8}` : ''}`, ariaHidden: 'true' },
+  [...name.trim().split(/\s+/).slice(0, 2).map((w) => [...w][0] || '')].join('').toUpperCase(), status && el('i', { className: `dot ${status}` }));
+const roomFace = (r) => {
+  const p = dmPerson(r);
+  return p ? face(p.id, p.name, p.status) : el('span', { className: 'face room', ariaHidden: 'true' }, icon(r === 'everyone' ? 'office' : 'people'));
+};
+
 let view = null;
 let room = 'everyone';
 let rows = [];
@@ -29,26 +45,36 @@ function toast(text) {
   $('toast').textContent = text;
   $('toast').hidden = false;
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => { $('toast').hidden = true; }, 5000);
+  toast.timer = setTimeout(() => { $('toast').hidden = true; }, 3500);
 }
 const attempt = (promise) => promise.catch((e) => toast(e.message));
 
 // ---- sidebar ----
 
-function roomButton(id, name, sub, dot, off) {
+// The last thing said, or else what is known about the device.
+function lastLine(id, otherwise) {
+  const r = view.rooms[id]?.last;
+  if (!r) return otherwise;
+  const who = r.from === view.me.id ? 'You: ' : id.startsWith('d-') ? '' : `${nameOf(r.from)}: `;
+  return who + (r.kind === 'call' ? 'started a call' : r.file ? r.file.name : r.text);
+}
+const when = (t) => (day(t) === day(Date.now()) ? time(t) : new Date(t).toLocaleDateString([], { day: 'numeric', month: 'short' }));
+
+function roomButton(id, name, sub, off) {
   const unread = view.rooms[id]?.unread || 0;
   const inCall = Calls.inRoom(id).length + (Calls.mine?.room === id ? 1 : 0);
   const b = el('button', { type: 'button', className: off ? 'off' : '' },
-    el('span', { className: dot ? `dot ${dot}` : '' }), el('span', { className: 'name', textContent: name }),
-    unread ? el('span', { className: 'count', textContent: unread }) : inCall ? el('span', { className: 'incall', textContent: 'In call' }) : el('span'),
-    sub && el('span', { className: 'sub', textContent: sub }));
+    roomFace(id), el('span', { className: 'name', textContent: name }),
+    inCall ? el('span', { className: 'incall', textContent: 'In call' }) : el('span', { className: 'when', textContent: view.rooms[id]?.last ? when(view.rooms[id].last.at) : '' }),
+    el('span', { className: 'sub', textContent: sub || '' }), unread ? el('span', { className: 'count', textContent: unread }) : el('span'));
+  if (unread) b.classList.add('unread');
   b.setAttribute('aria-current', id === room);
   b.onclick = () => openRoom(id);
   return b;
 }
 
 function drawSidebar() {
-  $('settingsBtn').replaceChildren(view.me.name, el('span', { textContent: 'Settings' }));
+  $('settingsBtn').replaceChildren(face(view.me.id, view.me.name), el('b', { textContent: view.me.name }), icon('gear'));
   const q = $('search').value.trim().toLowerCase();
   const match = (...s) => !q || s.some((x) => (x || '').toLowerCase().includes(q));
   const latest = (id) => view.rooms[id]?.last?.at || 0;
@@ -65,15 +91,15 @@ function drawSidebar() {
   const nav = $('rooms');
   const top = nav.scrollTop;
   nav.replaceChildren(
-    match('everyone') ? roomButton('everyone', 'Everyone', `${view.people.filter((p) => p.status === 'online').length + 1} online`, '') : '',
-    el('h2', {}, 'Groups', el('button', { type: 'button', className: 'link', textContent: 'New group', onclick: () => editGroup(null) })),
-    ...view.groups.filter((g) => match(g.name)).sort((a, b) => latest(b.id) - latest(a.id)).map((g) => roomButton(g.id, g.name, g.active ? people(g.members.length) : '', '', !g.active)),
+    match('everyone') ? roomButton('everyone', 'Everyone', lastLine('everyone', `${view.people.filter((p) => p.status === 'online').length + 1} online`)) : '',
+    el('h2', {}, 'Groups', el('button', { type: 'button', className: 'link', onclick: () => editGroup(null) }, icon('plus'), 'New group')),
+    ...view.groups.filter((g) => match(g.name)).sort((a, b) => latest(b.id) - latest(a.id)).map((g) => roomButton(g.id, g.name, lastLine(g.id, people(g.members.length)), !g.active)),
     el('h2', {}, `People (${online} online)`),
     ...list.map((p) => {
-      const sub = p.status === 'blocked' ? 'Blocked by a firewall' : [p.host, p.ip].filter(Boolean).join(', ');
+      const sub = p.status === 'blocked' ? 'Blocked by a firewall' : lastLine(p.room, [p.host, p.ip].filter(Boolean).join(', '));
       // Two people with one name are told apart by their key.
       const name = same.get(p.name.toLowerCase()) > 1 ? `${p.name} (${p.id.slice(0, 4)})` : p.name;
-      return roomButton(p.room, name, sub, p.status, p.status !== 'online');
+      return roomButton(p.room, name, sub, p.status !== 'online');
     }),
     list.length || q ? '' : el('p', { textContent: 'Looking for others on this network. People appear here as soon as they open LANComm.' }));
   nav.scrollTop = top;
@@ -83,10 +109,12 @@ function drawSidebar() {
 function drawHead() {
   const g = group(room);
   const p = dmPerson(room);
+  $('roomFace').replaceChildren(roomFace(room));
   $('roomName').textContent = roomName(room);
   $('roomSub').textContent = g ? [...g.members].map(nameOf).join(', ')
     : p ? [{ online: 'Online', offline: 'Offline', blocked: 'Cannot be reached' }[p.status], p.platform, p.host, p.ip].filter(Boolean).join(', ')
       : 'Everyone on this network with LANComm';
+  $('roomSub').title = $('roomSub').textContent;
   $('editGroup').hidden = !g?.mine;
   const active = !g || g.active;
   $('composer').hidden = !active;
@@ -94,7 +122,7 @@ function drawHead() {
   const here = Calls.mine?.room === room;
   const others = Calls.inRoom(room).length;
   $('callBtn').hidden = here || !active;
-  $('callBtn').textContent = others ? 'Join call' : 'Call';
+  $('callText').textContent = others ? 'Join call' : 'Call';
   $('callBtn').disabled = !others && !!p && p.status !== 'online';
   let notice = '';
   if (p?.status === 'blocked') notice = `${p.ip} has LANComm open, but a firewall on one of the two devices is stopping the connection. Allow LANComm through the firewall on either one.`;
@@ -143,7 +171,7 @@ function fileBody(r) {
   if (f.state === 'here' && /\.(png|jpe?g|gif|webp)$/i.test(f.name)) {
     box.append(el('img', { src: lan.fileUrl(r.id), alt: f.name, onclick: () => attempt(lan.open(r.id)), onload: () => { if (near) bottom(); } }));
   }
-  box.append(el('b', { textContent: f.name }), el('small', { textContent: size(f.size) }));
+  box.append(el('div', { className: 'what' }, el('span', { className: 'paper' }, icon('file')), el('div', {}, el('b', { textContent: f.name }), el('small', { textContent: size(f.size) }))));
   const act = (label, fn) => el('button', { type: 'button', className: 'link', textContent: label, onclick: () => attempt(fn(r.id)) });
   if (f.state === 'loading') box.append(el('progress', { max: f.size || 1, value: f.got }));
   else if (f.state === 'waiting') box.append(el('div', { textContent: 'Downloads when someone who has it is online' }));
@@ -160,7 +188,8 @@ function drawRow(r, prev) {
   const dm = r.room.startsWith('d-');
   const status = mine && dm ? (r.delivered ? ', delivered' : ', waiting') : '';
   const drop = mine && el('button', { type: 'button', className: 'link', textContent: 'Delete', onclick: () => deleteMessage(r) });
-  return el('li', { className: `${mine ? 'mine' : ''} ${first ? 'first' : ''}`, dataset: { id: r.id } },
+  return el('li', { className: `${mine ? 'mine' : dm ? '' : 'faced'} ${first ? 'first' : ''}`, dataset: { id: r.id } },
+    first && !mine && !dm && face(r.from, nameOf(r.from)),
     first && !mine && !dm && el('div', { className: 'from', textContent: nameOf(r.from) }),
     r.file ? fileBody(r) : el('div', { className: 'bubble' }, ...linkify(r.text)),
     el('div', { className: 'time', textContent: time(r.at) + status }, drop));
@@ -368,6 +397,7 @@ Calls.onring = (r) => {
   $('ring').hidden = !r;
   if (!r) return;
   const text = r.room.startsWith('d-') ? `${nameOf(r.from)} is calling` : `${nameOf(r.from)} is calling ${roomName(r.room)}`;
+  $('ringFace').replaceChildren(face(r.from, nameOf(r.from)));
   $('ringText').textContent = text;
   lan.attention('Incoming call', text);
 };
@@ -382,7 +412,7 @@ function editGroup(g) {
   $('groupName').value = g?.name || '';
   const list = view.people.filter((p) => (p.status !== 'blocked' && !apart(p)) || g?.members.includes(p.id)).sort((a, b) => a.name.localeCompare(b.name));
   $('groupPeople').replaceChildren(...(list.length ? list.map((p) => el('label', { className: 'check' },
-    el('input', { type: 'checkbox', value: p.id, checked: !!g?.members.includes(p.id) }), `${p.name}${p.host ? `, ${p.host}` : ''}`))
+    el('input', { type: 'checkbox', value: p.id, checked: !!g?.members.includes(p.id) }), face(p.id, p.name), `${p.name}${p.host ? `, ${p.host}` : ''}`))
     : [el('p', { textContent: 'Nobody else has been seen on this network yet.' })]));
   $('group').showModal();
 }
