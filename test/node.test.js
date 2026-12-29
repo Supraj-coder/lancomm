@@ -1,0 +1,358 @@
+const { describe, it: test } = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { Node, dmRoom, safeFileName } = require('../src/core/node');
+const { subnet } = require('../src/core/discovery');
+
+const until = async (what, ms = 8000) => {
+  const end = Date.now() + ms;
+  while (!what()) {
+    if (Date.now() > end) throw new Error(`never happened: ${what}`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+};
+
+const folders = [];
+process.on('exit', () => folders.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
+function folder() {
+  folders.push(fs.mkdtempSync(path.join(os.tmpdir(), 'lancomm-')));
+  return folders.at(-1);
+}
+
+async function person(t, name, opts = {}) {
+  const dir = opts.dir || folder();
+  const n = new Node({ dir, downloads: path.join(dir, 'dl'), host: `${name}-pc`, platform: 'test', tcpPorts: [0], discovery: false, ...opts });
+  await n.start();
+  n.setName(name);
+  n.news = [];
+  n.on('news', (m, count) => n.news.push([m.text, count]));
+  t.after(() => { if (!n.stopped) n.stop(); });
+  return n;
+}
+const link = async (a, b) => {
+  // The app pauses a moment before dialling an address again; tests do not wait for it.
+  a.dials.clear();
+  a.dial('127.0.0.1', b.port);
+  await until(() => a.links.has(b.me.id) && b.links.has(a.me.id));
+};
+const texts = (n, room) => (n.store.byRoom.get(room) || []).map((r) => r.m.text);
+
+describe('LANComm', { concurrency: true }, () => {
+test('a direct message arrives, is marked delivered and is seen by nobody else', async (t) => {
+  const [a, b, c] = await Promise.all(['A', 'B', 'C'].map((n) => person(t, n)));
+  await link(a, b); await link(a, c); await link(b, c);
+  const room = dmRoom(a.me.id, b.me.id);
+  const row = a.sendText(room, 'hello');
+  await until(() => row.delivered);
+  assert.deepEqual(texts(b, room), ['hello']);
+  assert.deepEqual(texts(c, room), []);
+  assert.throws(() => c.sendText(room, 'let me in'));
+});
+
+test('both dialling at once leaves one working link', async (t) => {
+  const [a, b] = await Promise.all(['A', 'B'].map((n) => person(t, n)));
+  a.dial('127.0.0.1', b.port); b.dial('127.0.0.1', a.port);
+  await until(() => a.links.has(b.me.id) && b.links.has(a.me.id));
+  await new Promise((r) => setTimeout(r, 400));
+  const row = a.sendText(dmRoom(a.me.id, b.me.id), 'still here');
+  await until(() => row.delivered);
+});
+
+test('a message to someone away arrives later, after a restart of the sender', async (t) => {
+  const dir = folder();
+  let a = await person(t, 'A', { dir });
+  const b = await person(t, 'B');
+  const room = dmRoom(a.me.id, b.me.id);
+  a.sendText(room, 'for later');
+  a.stop();
+  a = await person(t, 'A', { dir });
+  await link(a, b);
+  await until(() => texts(b, room).length === 1);
+  await until(() => a.store.byRoom.get(room)[0].delivered);
+});
+
+test('a post to everyone reaches a latecomer through someone else, file included', async (t) => {
+  const [a, b, c] = await Promise.all(['A', 'B', 'C'].map((n) => person(t, n)));
+  await link(a, b);
+  a.sendText('everyone', 'lunch at one');
+  const src = path.join(a.dir, 'menu.bin');
+  const bytes = crypto.randomBytes(3_000_000);
+  fs.writeFileSync(src, bytes);
+  const { m } = await a.sendFile('everyone', src);
+  await until(() => b.fileState(m.id).state === 'here');
+  a.stop();
+  await link(b, c);
+  await until(() => texts(c, 'everyone').includes('lunch at one') && c.fileState(m.id).state === 'here');
+  assert.ok(fs.readFileSync(c.state.files[m.id]).equals(bytes));
+  assert.equal(c.state.people[a.me.id].name, 'A');
+});
+
+test('a file still arrives when the receiver cannot reach the sender', async (t) => {
+  const [a, b] = await Promise.all(['A', 'B'].map((n) => person(t, n)));
+  await link(a, b);
+  b.state.people[a.me.id].port = 1; // as if A's firewall refused B
+  await a.sendBytes(dmRoom(a.me.id, b.me.id), 'x.txt', Buffer.from('contents'));
+  await until(() => fs.existsSync(path.join(b.downloads, 'x.txt')));
+  await a.sendBytes(dmRoom(a.me.id, b.me.id), 'x.txt', Buffer.from('second'));
+  await until(() => fs.existsSync(path.join(b.downloads, 'x (1).txt')) || fs.readdirSync(b.downloads).length === 2);
+});
+
+test('an interrupted download carries on, and wrong contents are refused', async (t) => {
+  const [a, b] = await Promise.all(['A', 'B'].map((n) => person(t, n)));
+  const src = path.join(a.dir, 'big.bin');
+  const bytes = crypto.randomBytes(1_000_000);
+  fs.writeFileSync(src, bytes);
+  const { m } = await a.sendFile(dmRoom(a.me.id, b.me.id), src);
+  fs.writeFileSync(path.join(b.dir, 'files', `${m.id}.part`), bytes.subarray(0, 400_000));
+  await link(a, b);
+  await until(() => b.fileState(m.id).state === 'here');
+  assert.ok(fs.readFileSync(b.state.files[m.id]).equals(bytes));
+
+  const { m: m2 } = await a.sendBytes('everyone', 'y.bin', Buffer.from('aaaa')).then((r) => { fs.writeFileSync(a.state.files[r.m.id], 'bbbb'); return r; });
+  let failed = false;
+  b.on('failed', () => { failed = true; });
+  await until(() => failed || b.fileState(m2.id).state === 'here');
+  if (!failed) assert.equal(fs.readFileSync(b.state.files[m2.id], 'utf8'), 'aaaa');
+});
+
+test('groups: members only, and a removed member gets nothing more', async (t) => {
+  const [a, b, c] = await Promise.all(['A', 'B', 'C'].map((n) => person(t, n)));
+  await link(a, b); await link(a, c); await link(b, c);
+  const g = a.saveGroup({ name: 'Team', members: [b.me.id, c.me.id] });
+  await until(() => b.state.groups[g] && c.state.groups[g]);
+  b.sendText(g, 'one');
+  await until(() => texts(a, g).length === 1 && texts(c, g).length === 1);
+  a.saveGroup({ id: g, name: 'Team', members: [b.me.id] });
+  await until(() => c.state.groups[g].rev === 2 && b.state.groups[g].rev === 2);
+  b.sendText(g, 'two');
+  await until(() => texts(a, g).length === 2);
+  assert.deepEqual(texts(c, g), ['one']);
+  assert.throws(() => c.sendText(g, 'three'));
+  assert.throws(() => b.saveGroup({ id: g, name: 'Mine', members: [] }));
+});
+
+test('the same device is the same person after a reinstall', async (t) => {
+  const b = await person(t, 'B');
+  const first = await person(t, 'A', { device: 'pc-1' });
+  const id = first.me.id;
+  await link(first, b);
+  const room = dmRoom(id, b.me.id);
+  first.sendText(room, 'before');
+  await until(() => texts(b, room).length === 1);
+  first.stop();
+  await until(() => !b.links.has(id));
+  const again = await person(t, 'A', { device: 'pc-1' }); // a new, empty folder
+  assert.equal(again.me.id, id);
+  await link(again, b);
+  assert.equal(Object.keys(b.state.people).length, 1);
+  await until(() => texts(again, room).includes('before'));
+  const other = await person(t, 'C', { device: 'pc-2' });
+  assert.notEqual(other.me.id, id);
+});
+
+test('two devices with one identity: one of them takes a new one', async (t) => {
+  const udpPort = 40000 + Math.floor(Math.random() * 9000);
+  const [a, b] = await Promise.all(['A', 'B'].map((n) => person(t, n, { device: 'copied-disk', discovery: true, sweep: false, udpPort })));
+  assert.equal(a.me.id, b.me.id);
+  await until(() => a.me.id !== b.me.id && a.links.has(b.me.id) && b.links.has(a.me.id), 20000);
+  assert.deepEqual([a.state.name, b.state.name], ['A', 'B']);
+});
+
+test('data from the first version is put aside and the name kept', async (t) => {
+  const dir = folder();
+  fs.writeFileSync(path.join(dir, 'identity.json'), JSON.stringify({ key: 'x', cert: 'y' }));
+  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ name: 'Old name', people: { x: {} }, settings: {} }));
+  const n = new Node({ dir, downloads: dir, host: 'h', platform: 't', tcpPorts: [0], discovery: false, device: 'pc-3' });
+  await n.start();
+  t.after(() => { n.stop(); });
+  assert.equal(n.state.name, 'Old name');
+  assert.deepEqual(n.state.people, {});
+  assert.ok(fs.readdirSync(dir).some((f) => f.startsWith('earlier-')));
+});
+
+test('a deleted group goes from every member, even one who was away', async (t) => {
+  const [a, b, c] = await Promise.all(['A', 'B', 'C'].map((n) => person(t, n)));
+  await link(a, b); await link(a, c); await link(b, c);
+  const g = a.saveGroup({ name: 'Team', members: [b.me.id, c.me.id] });
+  await until(() => b.state.groups[g] && c.state.groups[g]);
+  a.sendText(g, 'hello team');
+  await until(() => texts(b, g).length && texts(c, g).length);
+  assert.throws(() => b.deleteGroup(g));
+  for (const x of [a, b]) x.links.get(c.me.id).socket.destroy();
+  await until(() => !a.links.has(c.me.id) && !b.links.has(c.me.id) && !c.links.size);
+  a.deleteGroup(g);
+  assert.equal(a.view().groups.length, 0);
+  await until(() => b.view().groups.length === 0);
+  assert.equal(c.view().groups.length, 1);
+  await link(b, c); // the owner is not needed for the news to arrive
+  await until(() => c.view().groups.length === 0);
+  assert.deepEqual([a, b, c].map((x) => texts(x, g).length), [0, 0, 0]);
+  assert.throws(() => c.sendText(g, 'anyone?'));
+  await link(a, c);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(a.view().groups.length + c.view().groups.length, 0, 'and it does not come back');
+});
+
+test('leaving a group, and being added back', async (t) => {
+  const [a, b, c] = await Promise.all(['A', 'B', 'C'].map((n) => person(t, n)));
+  await link(a, b); await link(b, c); // the owner and C never meet directly
+  await link(a, c);
+  const g = a.saveGroup({ name: 'Team', members: [b.me.id, c.me.id] });
+  await until(() => b.state.groups[g] && c.state.groups[g]);
+  assert.throws(() => a.leaveGroup(g));
+  a.links.get(c.me.id).socket.destroy();
+  await until(() => !c.links.has(a.me.id));
+  c.leaveGroup(g);
+  assert.equal(c.view().groups.length, 0);
+  await until(() => !a.view().groups[0].members.includes(c.me.id) && !b.view().groups[0].members.includes(c.me.id));
+  a.sendText(g, 'without C');
+  await until(() => texts(b, g).length === 1);
+  await link(a, c);
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(c.view().groups.length, 0);
+  assert.deepEqual(texts(c, g), []);
+  a.saveGroup({ id: g, name: 'Team', members: [b.me.id, c.me.id] });
+  await until(() => c.view().groups.length === 1);
+  c.sendText(g, 'back');
+  await until(() => texts(a, g).includes('back'));
+});
+
+test('someone removed while away learns of it', async (t) => {
+  const [a, b] = await Promise.all(['A', 'B'].map((n) => person(t, n)));
+  await link(a, b);
+  const g = a.saveGroup({ name: 'Team', members: [b.me.id] });
+  await until(() => b.state.groups[g]);
+  a.links.get(b.me.id).socket.destroy();
+  await until(() => !a.links.size && !b.links.size);
+  a.saveGroup({ id: g, name: 'Team', members: [] });
+  await link(a, b);
+  await until(() => b.view().groups[0].active === false);
+  b.removeRoom(g);
+  assert.equal(b.view().groups.length, 0);
+});
+
+test('a deleted chat stays deleted here and is kept by the other person', async (t) => {
+  const dir = folder();
+  let a = await person(t, 'A', { dir });
+  const b = await person(t, 'B');
+  await link(a, b);
+  const room = dmRoom(a.me.id, b.me.id);
+  b.sendText(room, 'one');
+  await until(() => texts(a, room).length === 1);
+  a.removeRoom(room);
+  assert.equal(a.view().people.length, 1, 'someone online stays listed');
+  a.stop();
+  a = await person(t, 'A', { dir });
+  await link(a, b);
+  b.sendText(room, 'two');
+  await until(() => texts(a, room).includes('two'));
+  assert.deepEqual(texts(a, room), ['two']);
+  assert.deepEqual(texts(b, room), ['one', 'two']);
+  b.stop();
+  await until(() => !a.links.size);
+  a.removeRoom(room);
+  assert.equal(a.view().people.length, 0, 'someone away leaves the list');
+});
+
+test('a message taken back goes everywhere, and only its author can do it', async (t) => {
+  const [a, b, c] = await Promise.all(['A', 'B', 'C'].map((n) => person(t, n)));
+  await link(a, b);
+  const row = a.sendText('everyone', 'oops');
+  await until(() => texts(b, 'everyone').length === 1);
+  assert.throws(() => b.deleteMessage(row.m.id));
+  b._publish(b._post('everyone', 'delete', row.m.id));
+  a.sendText('everyone', 'fine');
+  await until(() => texts(b, 'everyone').includes('fine'));
+  assert.equal(b.store.shown('everyone').length, 2, 'someone else cannot');
+  a.deleteMessage(row.m.id);
+  await until(() => b.store.shown('everyone').length === 1);
+  assert.equal(b.view().rooms.everyone.unread, 1);
+  await link(b, c);
+  await until(() => c.store.shown('everyone').length === 1);
+  assert.ok(!texts(c, 'everyone').includes('oops'), 'and it is not passed on');
+});
+
+test('a message that waited is unread and announced; old history is not', async (t) => {
+  const [a, b] = await Promise.all(['A', 'B'].map((n) => person(t, n)));
+  await link(a, b);
+  const room = dmRoom(a.me.id, b.me.id);
+  a.links.get(b.me.id).socket.destroy();
+  await until(() => !a.links.size && !b.links.size);
+  a.sendText(room, 'first'); a.sendText(room, 'second');
+  b.sendText(room, 'written later, here');
+  b.markRead(room);
+  await link(a, b);
+  await until(() => b.news.length);
+  assert.deepEqual(b.news, [['second', 2]]);
+  assert.equal(b.view().rooms[room].unread, 2);
+  assert.ok(b.markRead(room));
+  assert.equal(b.view().rooms[room].unread, 0);
+  a.sendText('everyone', 'old news');
+  const c = await person(t, 'C');
+  await link(a, c);
+  await until(() => texts(c, 'everyone').length === 1);
+  assert.equal(c.view().rooms.everyone.unread, 0);
+});
+
+test('a download cut off by closing the app starts again', async (t) => {
+  const dir = folder();
+  const a = await person(t, 'A');
+  let b = await person(t, 'B', { dir });
+  await link(a, b);
+  b.download = () => {}; // as if it closed before the download got anywhere
+  const { m } = await a.sendBytes('everyone', 'z.bin', Buffer.from('zzz'));
+  await until(() => b.store.byId.has(m.id));
+  b.stop();
+  b = await person(t, 'B', { dir });
+  await link(a, b);
+  await until(() => b.fileState(m.id).state === 'here');
+});
+
+test('a forged or altered message is dropped', async (t) => {
+  const [a, b, c] = await Promise.all(['A', 'B', 'C'].map((n) => person(t, n)));
+  await link(a, b);
+  const { m } = c.sendText('everyone', 'real');
+  a.to(b.me.id, { t: 'msg', m: { ...m, id: crypto.randomUUID(), text: 'forged' } });
+  a.to(b.me.id, { t: 'msg', m: { ...m, id: '../../etc' } });
+  a.to(b.me.id, { t: 'have', room: '__proto__', ids: [] });
+  a.sendText('everyone', 'after');
+  await until(() => texts(b, 'everyone').includes('after'));
+  assert.deepEqual(texts(b, 'everyone'), ['after']);
+});
+
+test('call signals reach the room only', async (t) => {
+  const [a, b, c] = await Promise.all(['A', 'B', 'C'].map((n) => person(t, n)));
+  await link(a, b); await link(a, c);
+  const got = [];
+  b.on('signal', (from, d) => got.push(['b', from, d.k]));
+  c.on('signal', () => got.push(['c']));
+  const room = dmRoom(a.me.id, b.me.id);
+  a.toRoom(room, { t: 'call', d: { room, k: 'in' } });
+  a.to(c.me.id, { t: 'call', d: { room, k: 'in' } });
+  await until(() => got.length);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.deepEqual(got, [['b', a.me.id, 'in']]);
+});
+
+test('two copies find each other by multicast', async (t) => {
+  const udpPort = 40000 + Math.floor(Math.random() * 9000);
+  const a = await person(t, 'A', { discovery: true, sweep: false, udpPort });
+  const b = await person(t, 'B', { discovery: true, sweep: false, udpPort });
+  await until(() => a.links.has(b.me.id) && b.links.has(a.me.id), 12000);
+});
+
+test('file names cannot leave the folder; subnets are worked out', () => {
+  assert.equal(safeFileName('../../.bashrc'), 'bashrc');
+  assert.equal(safeFileName('..\\..\\evil.exe'), 'evil.exe');
+  assert.equal(safeFileName('con.txt'), '_con.txt');
+  assert.equal(safeFileName('...'), 'file');
+  const s = subnet({ address: '192.168.29.214', netmask: '255.255.255.0' });
+  assert.equal(s.broadcast, '192.168.29.255');
+  assert.equal(s.hosts.length, 253);
+  assert.equal(subnet({ address: '10.1.2.3', netmask: '255.0.0.0' }).broadcast, '10.255.255.255');
+  assert.equal(subnet({ address: '10.1.2.3', netmask: '255.0.0.0' }).hosts.length, 253);
+});
+});

@@ -1,0 +1,457 @@
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => {
+  const { dataset, ...rest } = props;
+  const e = Object.assign(document.createElement(tag), rest);
+  Object.assign(e.dataset, dataset);
+  e.append(...kids.filter((k) => k !== null && k !== undefined && k !== false));
+  return e;
+};
+
+let view = null;
+let room = 'everyone';
+let rows = [];
+let oldest = false;
+let editing = null;
+const drafts = {};
+
+const person = (id) => view.people.find((p) => p.id === id);
+const nameOf = (id) => (id === view.me.id ? view.me.name : person(id)?.name || rows.find((r) => r.from === id)?.name || 'Someone');
+const group = (id) => view.groups.find((g) => g.id === id);
+const dmPerson = (r) => view.people.find((p) => p.room === r);
+const roomName = (r) => (r === 'everyone' ? 'Everyone' : group(r)?.name || dmPerson(r)?.name || 'Conversation');
+const time = (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+const day = (t) => new Date(t).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
+const size = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(2)} GB`);
+const people = (n) => `${n} ${n === 1 ? 'person' : 'people'}`;
+
+function toast(text) {
+  $('toast').textContent = text;
+  $('toast').hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { $('toast').hidden = true; }, 5000);
+}
+const attempt = (promise) => promise.catch((e) => toast(e.message));
+
+// ---- sidebar ----
+
+function roomButton(id, name, sub, dot, off) {
+  const unread = view.rooms[id]?.unread || 0;
+  const inCall = Calls.inRoom(id).length + (Calls.mine?.room === id ? 1 : 0);
+  const b = el('button', { type: 'button', className: off ? 'off' : '' },
+    el('span', { className: dot ? `dot ${dot}` : '' }), el('span', { className: 'name', textContent: name }),
+    unread ? el('span', { className: 'count', textContent: unread }) : inCall ? el('span', { className: 'incall', textContent: 'In call' }) : el('span'),
+    sub && el('span', { className: 'sub', textContent: sub }));
+  b.setAttribute('aria-current', id === room);
+  b.onclick = () => openRoom(id);
+  return b;
+}
+
+function drawSidebar() {
+  $('settingsBtn').replaceChildren(view.me.name, el('span', { textContent: 'Settings' }));
+  const q = $('search').value.trim().toLowerCase();
+  const match = (...s) => !q || s.some((x) => (x || '').toLowerCase().includes(q));
+  const latest = (id) => view.rooms[id]?.last?.at || 0;
+  const rank = { online: 0, blocked: 1, offline: 2 };
+  const same = new Map();
+  for (const p of view.people) same.set(p.name.toLowerCase(), (same.get(p.name.toLowerCase()) || 0) + 1);
+  const list = view.people.filter((p) => match(p.name, p.host, p.ip))
+    .sort((a, b) => rank[a.status] - rank[b.status] || latest(b.room) - latest(a.room) || a.name.localeCompare(b.name));
+  const online = view.people.filter((p) => p.status === 'online').length;
+  $('versions').hidden = !view.newer && !view.tooNew && !view.older;
+  $('versions').textContent = view.newer || view.tooNew ? `A newer LANComm is in use here${view.newer ? ` (${view.newer}; this is ${view.version})` : ''}. Install it to keep up with everyone.`
+    : view.older ? `${view.older === 1 ? '1 device here has' : `${view.older} devices here have`} an older LANComm that this version cannot talk to. Ask them to install ${view.version}.` : '';
+  const nav = $('rooms');
+  const top = nav.scrollTop;
+  nav.replaceChildren(
+    match('everyone') ? roomButton('everyone', 'Everyone', `${online + 1} online`, '') : '',
+    el('h2', {}, 'Groups', el('button', { type: 'button', className: 'link', textContent: 'New group', onclick: () => editGroup(null) })),
+    ...view.groups.filter((g) => match(g.name)).sort((a, b) => latest(b.id) - latest(a.id)).map((g) => roomButton(g.id, g.name, g.active ? people(g.members.length) : 'You were removed', '', !g.active)),
+    el('h2', {}, `People (${online} online)`),
+    ...list.map((p) => {
+      const sub = p.status === 'blocked' ? 'Blocked by a firewall' : [p.host, p.ip].filter(Boolean).join(', ');
+      // Two people with one name are told apart by their key.
+      const name = same.get(p.name.toLowerCase()) > 1 ? `${p.name} (${p.id.slice(0, 4)})` : p.name;
+      return roomButton(p.room, name, sub, p.status, p.status !== 'online');
+    }),
+    list.length || q ? '' : el('p', { textContent: 'Looking for others on this network. People appear here as soon as they open LANComm.' }));
+  nav.scrollTop = top;
+  lan.badge(Object.values(view.rooms).reduce((n, r) => n + r.unread, 0));
+}
+
+function drawHead() {
+  const g = group(room);
+  const p = dmPerson(room);
+  $('roomName').textContent = roomName(room);
+  $('roomSub').textContent = g ? [...g.members].map(nameOf).join(', ')
+    : p ? [{ online: 'Online', offline: 'Offline', blocked: 'Cannot be reached' }[p.status], p.platform, p.host, p.ip].filter(Boolean).join(', ')
+      : 'Everyone on this network with LANComm';
+  $('editGroup').hidden = !g?.mine;
+  const active = !g || g.active;
+  $('composer').hidden = !active;
+  const remove = g?.mine ? 'Delete group' : g?.active ? 'Leave' : g ? 'Remove' : 'Delete chat';
+  $('removeBtn').textContent = remove;
+  $('removeBtn').hidden = !g && !rows.length && !(p && p.status === 'offline');
+  const here = Calls.mine?.room === room;
+  const others = Calls.inRoom(room).length;
+  $('callBtn').hidden = here || !active;
+  $('callBtn').textContent = others ? 'Join call' : 'Call';
+  $('callBtn').disabled = !others && !!p && p.status !== 'online';
+  let notice = '';
+  if (p?.status === 'blocked') notice = `${p.ip} has LANComm open, but a firewall on one of the two devices is stopping the connection. Allow LANComm through the firewall on either one.`;
+  else if (p?.status === 'offline') notice = `${p.name} is offline. Messages will be delivered when you are both online.`;
+  $('notice').textContent = notice;
+  $('notice').hidden = !notice;
+}
+
+function drawCall() {
+  const bar = $('callBar');
+  const c = Calls.mine;
+  const shown = c ? c.room : room;
+  const others = Calls.inRoom(shown);
+  bar.hidden = !c && !others.length;
+  if (bar.hidden) return;
+  const chip = (id, note) => el('span', { className: 'chip', dataset: { id } }, id === view.me.id ? 'You' : nameOf(id), note && el('small', { textContent: ` ${note}` }));
+  const chips = others.map((id) => {
+    const p = Calls.present.get(shown).get(id);
+    const state = c?.peers.get(id)?.state;
+    return chip(id, c && state !== 'connected' ? (state === 'failed' ? 'cannot connect' : 'connecting') : p.muted ? 'muted' : '');
+  });
+  if (!c) {
+    bar.replaceChildren(el('b', { textContent: 'Call in progress' }), el('div', { className: 'who' }, ...chips));
+    return;
+  }
+  const mute = el('button', { type: 'button', textContent: c.stream ? (c.muted ? 'Unmute' : 'Mute') : 'Listening only', disabled: !c.stream, onclick: () => Calls.mute(!c.muted) });
+  bar.replaceChildren(
+    c.room === room ? '' : el('button', { type: 'button', className: 'link', textContent: roomName(c.room), onclick: () => openRoom(c.room) }),
+    el('div', { className: 'who' }, chip(view.me.id, c.muted ? 'muted' : ''), ...chips, others.length ? '' : el('span', { textContent: Calls.ringsFor(c.room) ? 'Calling…' : 'Waiting for others to join' })),
+    mute,
+    lan.platform === 'android' ? el('button', { type: 'button', textContent: c.loud ? 'Earpiece' : 'Loudspeaker', onclick: () => { c.loud = !c.loud; lan.loud(c.loud); draw(); } }) : '',
+    el('button', { type: 'button', className: 'danger', textContent: 'Leave', onclick: () => Calls.leave() }));
+}
+
+const draw = () => { if (view) { drawSidebar(); drawHead(); drawCall(); } };
+
+// ---- conversation ----
+
+function linkify(text) {
+  return text.split(/(https?:\/\/[^\s<>"']+)/g).map((s, i) => (i % 2 ? el('a', { href: s, target: '_blank', rel: 'noreferrer', textContent: s }) : s));
+}
+
+function fileBody(r) {
+  const f = r.file;
+  const box = el('div', { className: 'bubble file' });
+  if (f.state === 'here' && /\.(png|jpe?g|gif|webp)$/i.test(f.name)) {
+    box.append(el('img', { src: lan.fileUrl(r.id), alt: f.name, onclick: () => attempt(lan.open(r.id)), onload: () => { if (near) bottom(); } }));
+  }
+  box.append(el('b', { textContent: f.name }), el('small', { textContent: size(f.size) }));
+  const act = (label, fn) => el('button', { type: 'button', className: 'link', textContent: label, onclick: () => attempt(fn(r.id)) });
+  if (f.state === 'loading') box.append(el('progress', { max: f.size || 1, value: f.got }));
+  else if (f.state === 'waiting') box.append(el('div', { textContent: 'Downloads when someone who has it is online' }));
+  else if (f.state === 'here') box.append(el('div', { className: 'line' }, act('Open', lan.open), act(lan.platform === 'android' ? 'Save to Downloads' : 'Show in folder', lan.reveal)));
+  else if (r.from === view.me.id) box.append(el('div', { textContent: 'Moved or deleted on this device' }));
+  else box.append(el('div', { className: 'line' }, act(f.state === 'gone' ? 'Download again' : 'Download', lan.download)));
+  return box;
+}
+
+function drawRow(r, prev) {
+  if (r.kind === 'call') return el('li', { className: 'call', textContent: `${r.from === view.me.id ? 'You' : nameOf(r.from)} started a call, ${time(r.at)}`, dataset: { id: r.id } });
+  const mine = r.from === view.me.id;
+  const first = !prev || prev.kind === 'call' || prev.from !== r.from || r.at - prev.at > 300000 || day(prev.at) !== day(r.at);
+  const dm = r.room.startsWith('d-');
+  const status = mine && dm ? (r.delivered ? ', delivered' : ', waiting') : '';
+  const drop = mine && el('button', { type: 'button', className: 'link', textContent: 'Delete', onclick: () => deleteMessage(r) });
+  return el('li', { className: `${mine ? 'mine' : ''} ${first ? 'first' : ''}`, dataset: { id: r.id } },
+    first && !mine && !dm && el('div', { className: 'from', textContent: nameOf(r.from) }),
+    r.file ? fileBody(r) : el('div', { className: 'bubble' }, ...linkify(r.text)),
+    el('div', { className: 'time', textContent: time(r.at) + status }, drop));
+}
+
+let near = true;
+const bottom = () => { $('log').scrollTop = $('log').scrollHeight; };
+
+function drawLog(keep) {
+  const log = $('log');
+  const from = log.scrollHeight - log.scrollTop;
+  const out = [];
+  rows.forEach((r, i) => {
+    if (!i || day(rows[i - 1].at) !== day(r.at)) out.push(el('li', { className: 'day', textContent: day(r.at) }));
+    out.push(drawRow(r, rows[i - 1]));
+  });
+  if (!rows.length) out.push(el('li', { className: 'empty', textContent: room === 'everyone' ? 'Say hello to the office. Everyone on this network will see it.' : 'No messages yet.' }));
+  log.replaceChildren(...out);
+  if (keep) log.scrollTop = log.scrollHeight - from;
+  else if (near) bottom();
+}
+
+function redrawRow(id) {
+  const i = rows.findIndex((r) => r.id === id);
+  const old = $('log').querySelector(`li[data-id="${id}"]`);
+  if (i < 0 || !old) return;
+  old.replaceWith(drawRow(rows[i], rows[i - 1]));
+  if (near) bottom();
+}
+
+async function openRoom(id) {
+  document.body.classList.remove('list');
+  drafts[room] = $('text').value;
+  room = id;
+  $('text').value = drafts[id] || '';
+  grow();
+  const page = await lan.page(id);
+  if (room !== id) return;
+  rows = page;
+  oldest = page.length < 60;
+  near = true;
+  drawLog();
+  await seen();
+  draw();
+  if (lan.platform !== 'android') $('text').focus();
+}
+
+// On a phone the list and the conversation take turns.
+const inList = () => document.body.classList.contains('list') && innerWidth <= 640;
+function showList() { document.body.classList.add('list'); draw(); }
+$('back').onclick = showList;
+// The phone's own back button: true when there was something here to go back from.
+window.goBack = () => {
+  const open = document.querySelector('dialog[open]:not(#welcome)');
+  if (open) { open.close(); return true; }
+  if (inList() || innerWidth > 640) return false;
+  showList();
+  return true;
+};
+
+async function seen() {
+  if ((lan.platform === 'android' || document.hasFocus()) && !document.hidden && !inList() && near && await lan.markRead(room)) await refresh();
+}
+
+async function refresh() {
+  const had = view && group(room);
+  view = await lan.view();
+  if (had && !group(room)) {
+    // Deleted by its owner, or left.
+    Calls.closed(room);
+    if (!refresh.mine) toast(`The group ${had.name} was deleted.`);
+    const list = inList();
+    await openRoom('everyone');
+    if (list) showList();
+    return;
+  }
+  const inCall = Calls.mine && group(Calls.mine.room);
+  if (Calls.mine?.room.startsWith('g-') && !inCall?.active) { Calls.closed(Calls.mine.room); toast('You are no longer in that group, so the call ended.'); }
+  draw();
+}
+
+document.addEventListener('visibilitychange', () => { if (view) seen(); });
+
+$('log').onscroll = async () => {
+  const log = $('log');
+  near = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+  if (near) seen();
+  if (log.scrollTop > 80 || oldest || !rows.length || openRoom.loading) return;
+  openRoom.loading = true;
+  const id = room;
+  const more = await lan.page(id, rows[0].id);
+  openRoom.loading = false;
+  if (room !== id) return;
+  oldest = more.length < 60;
+  if (more.length) { rows = [...more, ...rows]; drawLog(true); }
+};
+
+// ---- deleting ----
+
+function confirmed(title, text, yes) {
+  $('confirmTitle').textContent = title;
+  $('confirmText').textContent = text;
+  $('confirmYes').textContent = yes;
+  $('confirm').returnValue = 'no';
+  $('confirm').showModal();
+  return new Promise((r) => { $('confirm').onclose = () => r($('confirm').returnValue === 'yes'); });
+}
+
+$('removeBtn').onclick = async () => {
+  const id = room;
+  const g = group(id);
+  const name = roomName(id);
+  const [title, text, yes, act] = g?.mine
+    ? [`Delete ${name}?`, 'The group and its messages are removed for every member. Files people already received stay in their Downloads.', 'Delete group', lan.deleteGroup]
+    : g?.active ? [`Leave ${name}?`, 'The group and its messages are removed from this device. The others are told you left.', 'Leave', lan.leaveGroup]
+      : g ? [`Remove ${name}?`, 'It is removed from this device.', 'Remove', lan.removeRoom]
+        : [id === 'everyone' ? 'Delete the messages to everyone?' : `Delete your chat with ${name}?`, 'It is removed from this device only.', 'Delete chat', lan.removeRoom];
+  if (!await confirmed(title, text, yes)) return;
+  refresh.mine = true;
+  try {
+    if (Calls.mine?.room === id && g) Calls.leave();
+    await act(id);
+    await refresh();
+    if (!g) { await openRoom(dmPerson(id) || id === 'everyone' ? id : 'everyone'); }
+    showList();
+  } catch (e) { toast(e.message); } finally { refresh.mine = false; }
+};
+
+async function deleteMessage(r) {
+  if (await confirmed('Delete this message?', 'It is removed for everyone who has it, as soon as their device is online.', 'Delete')) attempt(lan.deleteMessage(r.id));
+}
+
+// On a phone there is no pointer to hover with: tapping a message shows what can be done.
+$('log').addEventListener('click', (e) => {
+  const li = e.target.closest('li');
+  $('log').querySelectorAll('li.picked').forEach((x) => { if (x !== li) x.classList.remove('picked'); });
+  if (li && !e.target.closest('a, button, img')) li.classList.toggle('picked');
+});
+
+// ---- composer ----
+
+const grow = () => { const t = $('text'); t.style.height = 'auto'; t.style.height = `${Math.min(t.scrollHeight + 2, 160)}px`; };
+$('text').oninput = grow;
+$('text').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('composer').requestSubmit(); } };
+$('composer').onsubmit = async (e) => {
+  e.preventDefault();
+  const text = $('text').value;
+  if (!text.trim()) return;
+  near = true;
+  try {
+    await lan.sendText(room, text);
+    $('text').value = '';
+    grow();
+  } catch (err) { toast(err.message); }
+};
+async function sending(promise) {
+  near = true;
+  $('attach').disabled = true;
+  $('attach').textContent = 'Preparing…';
+  await attempt(promise);
+  $('attach').disabled = false;
+  $('attach').textContent = 'Attach';
+}
+$('attach').onclick = () => sending(lan.pickFiles(room));
+$('text').onpaste = (e) => {
+  const files = [...e.clipboardData.files];
+  if (!files.length) return;
+  e.preventDefault();
+  const id = room;
+  sending((async () => { for (const f of files) await lan.sendBytes(id, f.name === 'image.png' ? `Screenshot ${new Date().toLocaleString('sv').replace(/:/g, '.')}.png` : f.name, new Uint8Array(await f.arrayBuffer())); })());
+};
+let drags = 0;
+const canDrop = (e) => [...e.dataTransfer.types].includes('Files') && !$('composer').hidden;
+document.ondragenter = (e) => { if (canDrop(e)) { drags++; $('drop').hidden = false; } };
+document.ondragleave = () => { drags = Math.max(0, drags - 1); if (!drags) $('drop').hidden = true; };
+document.ondragover = (e) => e.preventDefault();
+document.ondrop = (e) => {
+  e.preventDefault();
+  drags = 0;
+  $('drop').hidden = true;
+  if (canDrop(e) && e.dataTransfer.files.length) sending(lan.sendFiles(room, [...e.dataTransfer.files]));
+};
+
+// ---- calls ----
+
+$('callBtn').onclick = () => attempt(Calls.join(room));
+Calls.onchange = draw;
+Calls.onnote = toast;
+Calls.onring = (r) => {
+  $('ring').hidden = !r;
+  if (!r) return;
+  const text = r.room.startsWith('d-') ? `${nameOf(r.from)} is calling` : `${nameOf(r.from)} is calling ${roomName(r.room)}`;
+  $('ringText').textContent = text;
+  lan.attention('Incoming call', text);
+};
+$('accept').onclick = () => { const r = Calls.ringing; if (r) { openRoom(r.room); attempt(Calls.join(r.room)); } };
+$('decline').onclick = () => Calls.decline();
+
+// ---- groups and settings ----
+
+function editGroup(g) {
+  editing = g;
+  $('groupTitle').textContent = g ? 'Edit group' : 'New group';
+  $('groupName').value = g?.name || '';
+  const list = view.people.filter((p) => p.status !== 'blocked' || g?.members.includes(p.id)).sort((a, b) => a.name.localeCompare(b.name));
+  $('groupPeople').replaceChildren(...(list.length ? list.map((p) => el('label', { className: 'check' },
+    el('input', { type: 'checkbox', value: p.id, checked: !!g?.members.includes(p.id) }), `${p.name}${p.host ? `, ${p.host}` : ''}`))
+    : [el('p', { textContent: 'Nobody else has been seen on this network yet.' })]));
+  $('group').showModal();
+}
+$('editGroup').onclick = () => editGroup(group(room));
+$('groupCancel').onclick = () => $('group').close();
+$('group').querySelector('form').onsubmit = async (e) => {
+  e.preventDefault();
+  const members = [...$('groupPeople').querySelectorAll('input:checked')].map((i) => i.value);
+  if (!members.length) return toast('Choose at least one person.');
+  try {
+    const id = await lan.saveGroup({ id: editing?.id, name: $('groupName').value, members });
+    $('group').close();
+    await refresh();
+    openRoom(id);
+  } catch (err) { toast(err.message); }
+};
+
+$('settingsBtn').onclick = async () => {
+  const s = await lan.settings();
+  $('setName').value = view.me.name;
+  $('autostart').checked = s.autostart;
+  $('about').textContent = `This device's address: ${s.addresses.join(' or ') || 'not on a network'}. ${s.downloads ? `Received files are kept in ${s.downloads}.` : ''} Version ${s.version}.`;
+  const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+  for (const [box, kind, key] of [['mic', 'audioinput', 'mic'], ['speaker', 'audiooutput', 'speaker']]) {
+    const found = devices.filter((d) => d.kind === kind && d.deviceId && d.deviceId !== 'default');
+    $(box).replaceChildren(el('option', { value: '', textContent: 'System default' }), ...found.map((d, i) => el('option', { value: d.deviceId, textContent: d.label || `Device ${i + 1}` })));
+    $(box).value = found.some((d) => d.deviceId === localStorage[key]) ? localStorage[key] : '';
+  }
+  $('settings').showModal();
+};
+$('quit').onclick = () => lan.quit();
+$('mic').onchange = () => { localStorage.mic = $('mic').value; if (Calls.mine) toast('The new microphone is used from your next call.'); };
+$('speaker').onchange = () => { localStorage.speaker = $('speaker').value; Calls.setSpeaker($('speaker').value); };
+$('autostart').onchange = () => lan.setAutostart($('autostart').checked).catch((e) => { $('autostart').checked = !$('autostart').checked; toast(e.message); });
+$('addIpBtn').onclick = () => attempt(lan.addAddress($('addIp').value.trim()).then(() => { toast('Trying that address. They will appear in the list if LANComm is open there.'); $('addIp').value = ''; }));
+$('settings').onclose = () => { const n = $('setName').value.trim(); if (n && n !== view.me.name) attempt(lan.setName(n)); };
+$('welcome').oncancel = (e) => e.preventDefault();
+$('welcome').onclose = async () => {
+  const name = $('welcomeName').value.trim();
+  if (!name) return $('welcome').showModal();
+  await attempt(lan.setName(name));
+  if ($('welcomeAuto').checked) lan.setAutostart(true).catch(() => {});
+  await refresh();
+  $('text').focus();
+};
+$('search').oninput = drawSidebar;
+
+// ---- news from the network ----
+
+lan.on(async (type, a, b) => {
+  if (!view) return;
+  if (type === 'reset') return location.reload();
+  if (type === 'change') return refresh();
+  if (type === 'focus') return seen();
+  if (type === 'toast') return toast(a);
+  if (type === 'goto') return openRoom(a);
+  if (type === 'problem') return toast(a);
+  if (type === 'failed') { const r = rows.find((x) => x.id === a); return toast(r ? `${r.file.name} could not be downloaded. The sender may have moved it.` : 'A file could not be downloaded.'); }
+  if (type === 'signal') return Calls.signal(a, b).catch((e) => console.error('call', e));
+  if (type === 'online') return Calls.online(a);
+  if (type === 'offline') return Calls.offline(a);
+  if (type === 'delivered') { const r = rows.find((x) => x.id === a); if (r) { r.delivered = true; redrawRow(a); } return; }
+  if (type === 'file') { const r = rows.find((x) => x.id === a.id); if (r) { r.file = a.file; redrawRow(a.id); } return; }
+  if (type === 'message') {
+    if (a.kind === 'delete') {
+      rows = rows.filter((r) => !(r.id === a.text && r.from === a.from));
+      if (a.room === room) drawLog();
+    } else if (a.room === room && !rows.some((r) => r.id === a.id)) {
+      rows.push(a);
+      rows.sort((x, y) => x.at - y.at);
+      drawLog();
+      await seen();
+    }
+    clearTimeout(refresh.timer);
+    refresh.timer = setTimeout(refresh, 60);
+  }
+});
+
+(async () => {
+  view = await lan.view();
+  Calls.init(view.me.id);
+  document.body.classList.toggle('android', lan.platform === 'android');
+  await openRoom('everyone');
+  document.body.classList.add('list');
+  draw();
+  if (!view.me.name) $('welcome').showModal();
+})();

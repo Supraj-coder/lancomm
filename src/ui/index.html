@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' lanfile:; media-src 'self' blob: mediastream:">
+<title>LANComm</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<aside>
+  <header id="me"><button id="settingsBtn" title="Your name and settings"></button></header>
+  <input id="search" type="search" placeholder="Find a person or group" aria-label="Find a person or group">
+  <p id="versions" hidden></p>
+  <nav id="rooms"></nav>
+</aside>
+<main>
+  <header id="roomHead">
+    <button id="back" title="Back to the list">Back</button>
+    <div><h1 id="roomName"></h1><p id="roomSub"></p></div>
+    <button id="editGroup" hidden>Edit</button>
+    <button id="removeBtn"></button>
+    <button id="callBtn" class="primary">Call</button>
+  </header>
+  <section id="callBar" hidden></section>
+  <section id="notice" hidden></section>
+  <ol id="log"></ol>
+  <form id="composer">
+    <button type="button" id="attach" title="Attach files">Attach</button>
+    <textarea id="text" rows="1" placeholder="Write a message" aria-label="Message"></textarea>
+    <button class="primary">Send</button>
+  </form>
+  <div id="drop" hidden>Drop files to send them here</div>
+</main>
+<div id="toast" role="status" hidden></div>
+<div id="ring" role="alertdialog" aria-label="Incoming call" hidden>
+  <p id="ringText"></p>
+  <button id="accept" class="primary">Answer</button><button id="decline" class="danger">Decline</button>
+</div>
+
+<dialog id="welcome"><form method="dialog">
+  <h2>Welcome to LANComm</h2>
+  <p>Everyone on this network who has LANComm open will see you under this name.</p>
+  <label>Your name <input id="welcomeName" maxlength="40" required autofocus></label>
+  <label class="check"><input type="checkbox" id="welcomeAuto" checked> Start with this device, so messages reach you</label>
+  <footer><button class="primary">Start</button></footer>
+</form></dialog>
+
+<dialog id="settings"><form method="dialog">
+  <h2>Settings</h2>
+  <label>Your name <input id="setName" maxlength="40" required></label>
+  <label class="desktop">Microphone <select id="mic"></select></label>
+  <label class="desktop">Speaker <select id="speaker"></select></label>
+  <label class="check"><input type="checkbox" id="autostart"> Start with this device</label>
+  <fieldset><legend>Someone missing?</legend>
+    <p>Ask them for the address shown in their settings and add it here.</p>
+    <div class="line"><input id="addIp" placeholder="192.168.1.20" aria-label="Address"><button type="button" id="addIpBtn">Add</button></div>
+  </fieldset>
+  <p id="about"></p>
+  <footer><button type="button" id="quit">Quit LANComm</button><button class="primary">Done</button></footer>
+</form></dialog>
+
+<dialog id="confirm"><form method="dialog">
+  <h2 id="confirmTitle"></h2>
+  <p id="confirmText"></p>
+  <footer><button value="no">Cancel</button><button id="confirmYes" class="danger" value="yes"></button></footer>
+</form></dialog>
+
+<dialog id="group"><form>
+  <h2 id="groupTitle"></h2>
+  <label>Group name <input id="groupName" maxlength="40" required></label>
+  <div id="groupPeople"></div>
+  <footer><button type="button" id="groupCancel">Cancel</button><button class="primary">Save</button></footer>
+</form></dialog>
+<script src="android.js"></script>
+<script src="call.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

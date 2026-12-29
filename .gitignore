@@ -1,0 +1,5 @@
+node_modules/
+dist/
+.cache/
+android/assets/
+android/out.*/

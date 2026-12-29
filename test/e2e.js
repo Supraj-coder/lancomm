@@ -1,0 +1,161 @@
+// Runs three real copies of the app on this computer and drives their windows: discovery,
+// messages, files, a group, and a voice call with sound measured at the far end.
+// Usage: node test/e2e.js [path to a packaged app]
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const assert = require('node:assert');
+
+const root = path.join(__dirname, '..');
+const base = fs.mkdtempSync(path.join(os.tmpdir(), 'lancomm-e2e-'));
+const shots = process.env.SHOTS;
+const packaged = process.argv[2];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const apps = [];
+
+async function until(label, fn, ms = 20000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await fn();
+    if (v) { console.log('ok  ', label); return v; }
+    if (Date.now() > end) throw new Error(`never happened: ${label}`);
+    await sleep(150);
+  }
+}
+
+async function open(name, port, env = {}) {
+  const home = path.join(base, name);
+  fs.mkdirSync(home, { recursive: true });
+  const bin = packaged || path.join(root, 'node_modules/electron/dist', { win32: 'electron.exe', darwin: 'Electron.app/Contents/MacOS/Electron' }[process.platform] || 'electron');
+  const args = [...(packaged ? [] : [root]), `--remote-debugging-port=${port}`, ...(process.platform === 'linux' ? ['--ozone-platform=headless'] : []), '--disable-gpu', '--no-sandbox',
+    '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'];
+  const proc = spawn(bin, args, { env: { ...process.env, LANCOMM_HOME: home, LANCOMM_PORT: '48800', ...env }, stdio: ['ignore', 'ignore', fs.openSync(path.join(base, `${name}.log`), 'a')] });
+  const app = { name, proc, home };
+  apps.push(app);
+  let page;
+  for (let i = 0; i < 300 && !page; i++) {
+    page = await fetch(`http://127.0.0.1:${port}/json`).then((r) => r.json()).then((l) => l.find((t) => t.type === 'page' && t.url.endsWith('index.html'))).catch(() => null);
+    if (!page) await sleep(100);
+  }
+  if (!page) throw new Error(`${name} did not open: ${fs.readFileSync(path.join(base, `${name}.log`), 'utf8').slice(-800)}`);
+  const ws = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((r) => { ws.onopen = r; });
+  let n = 0;
+  const waiting = new Map();
+  app.errors = [];
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.id) { waiting.get(m.id)?.(m); waiting.delete(m.id); }
+    if (m.method === 'Runtime.exceptionThrown') app.errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text);
+    if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') app.errors.push(m.params.entry.text);
+  };
+  app.cdp = (method, params = {}) => new Promise((r) => { waiting.set(++n, r); ws.send(JSON.stringify({ id: n, method, params })); });
+  await app.cdp('Runtime.enable');
+  await app.cdp('Log.enable');
+  await app.cdp('Emulation.setFocusEmulationEnabled', { enabled: true });
+  app.run = async (js) => {
+    const r = await app.cdp('Runtime.evaluate', { expression: `(async () => { ${js} })()`, awaitPromise: true, returnByValue: true });
+    if (r.result?.exceptionDetails) throw new Error(`${name}: ${r.result.exceptionDetails.exception?.description}`);
+    return r.result.result.value;
+  };
+  app.shot = async (file) => {
+    if (!shots) return;
+    const r = await app.cdp('Page.captureScreenshot', { format: 'png' });
+    fs.writeFileSync(path.join(shots, file), Buffer.from(r.result.data, 'base64'));
+  };
+  await until(`${name} is ready`, () => app.run('return typeof view === "object" && !!view'));
+  return app;
+}
+
+const say = (a, text) => a.run(`$('text').value = ${JSON.stringify(text)}; $('composer').requestSubmit();`);
+const goTo = (a, name) => a.run(`const b = [...document.querySelectorAll('#rooms > button')].find((b) => b.querySelector('.name').textContent === ${JSON.stringify(name)}); if (!b) throw new Error('no room ${name}'); b.click(); await new Promise((r) => setTimeout(r, 200));`);
+const sees = (a, text) => () => a.run(`return $('log').textContent.includes(${JSON.stringify(text)})`);
+const audio = (a) => a.run(`let out = []; for (const p of Calls.mine?.peers.values() || []) { let v = { state: p.pc.connectionState, energy: 0, packets: 0 }; (await p.pc.getStats()).forEach((s) => { if (s.type === 'inbound-rtp') { v.energy = s.totalAudioEnergy; v.packets = s.packetsReceived; } if (s.type === 'remote-candidate') v.ip = s.address; }); out.push(v); } return out;`);
+
+(async () => {
+  const [a, b, c] = await Promise.all([['Asha', 9341], ['Bilal', 9342], ['Chitra', 9343]].map(([n, p]) => open(n, p)));
+  for (const x of [a, b, c]) {
+    assert.ok(await x.run(`return $('welcome').open`), 'the welcome opens on first run');
+    await x.run(`$('welcomeName').value = '${x.name}'; $('welcomeAuto').checked = false; $('welcome').querySelector('button').click();`);
+  }
+  for (const x of [a, b, c]) await until(`${x.name} sees the other two online`, () => x.run(`return view.people.filter((p) => p.status === 'online' && ['Asha','Bilal','Chitra'].includes(p.name)).length === 2`));
+
+  await say(a, 'Good morning, everyone. Agenda: https://example.com/agenda');
+  await until('Bilal sees the message to everyone', sees(b, 'Good morning, everyone'));
+  await until('Chitra sees it too', sees(c, 'Good morning, everyone'));
+
+  await goTo(a, 'Bilal'); await goTo(b, 'Asha');
+  await say(a, '<img src=x onerror=alert(1)> is shown as text');
+  await until('a direct message arrives as plain text', sees(b, '<img src=x'));
+  await until('and is marked delivered', sees(a, 'delivered'));
+  assert.ok(!(await sees(c, 'is shown as text')()));
+
+  await a.run(`await lan.sendBytes(room, 'chart.png', Uint8Array.from(atob('${fs.readFileSync(path.join(root, 'src/ui/icon.png')).toString('base64')}'), (c) => c.charCodeAt(0)))`);
+  await until('a picture arrives and is shown', () => b.run(`const i = document.querySelector('#log img'); return !!i && i.naturalWidth > 0`));
+
+  await a.run(`await lan.saveGroup({ name: 'Design', members: view.people.filter((p) => ['Bilal','Chitra'].includes(p.name)).map((p) => p.id) })`);
+  await until('the group reaches Chitra', () => c.run(`return view.groups.some((g) => g.name === 'Design')`));
+
+  await a.run(`await Calls.join(room)`);
+  await until('Bilal\'s app rings', () => b.run(`return !$('ring').hidden && $('ringText').textContent === 'Asha is calling'`));
+  await b.shot('ringing.png');
+  assert.ok(await c.run(`return $('ring').hidden`), 'nobody else rings');
+  await b.run(`$('accept').click()`);
+  for (const x of [a, b]) await until(`${x.name} hears sound`, async () => (await audio(x)).some((v) => v.state === 'connected' && v.energy > 0.0001 && v.packets > 50));
+  console.log('     media address', (await audio(a))[0].ip);
+  await a.shot('call.png');
+  await b.run(`Calls.mute(true)`);
+  await until('muting shows on the other side', () => a.run(`return $('callBar').textContent.includes('Bilalmuted') || $('callBar').textContent.includes('Bilal muted')`));
+  await b.run(`Calls.leave()`);
+  await until('hanging up ends the call for both', () => a.run(`return !Calls.mine`));
+
+  for (const x of [a, b, c]) await goTo(x, 'Design');
+  await a.run(`await Calls.join(room)`);
+  await until('the group call rings Chitra', () => c.run(`return !!Calls.ringing`));
+  await b.run(`await Calls.join(room)`); await c.run(`$('accept').click()`);
+  for (const x of [a, b, c]) await until(`${x.name} hears both others`, async () => (await audio(x)).filter((v) => v.state === 'connected' && v.energy > 0.0001).length === 2);
+  await say(c, 'Joining from my desk'); await until('chat works during the call', sees(a, 'Joining from my desk'));
+  await a.shot('group-call.png');
+  await a.run(`Calls.leave()`);
+  await until('the call carries on after its starter leaves', async () => (await audio(b)).filter((v) => v.state === 'connected').length === 1 && !(await a.run('return !!Calls.mine')));
+  await b.run(`Calls.leave()`); await c.run(`Calls.leave()`);
+
+  await say(c, 'A slip of the finger'); await until('Asha sees it', sees(a, 'A slip of the finger'));
+  await c.run(`const li = [...document.querySelectorAll('#log li.mine')].find((x) => x.textContent.includes('A slip')); li.querySelector('.time button').click(); $('confirmYes').click();`);
+  await until('a message taken back disappears for others', async () => !(await sees(a, 'A slip of the finger')()));
+  await b.run(`$('removeBtn').click()`);
+  assert.equal(await b.run(`return $('confirmYes').textContent`), 'Leave');
+  await b.run(`$('confirmYes').click()`);
+  await until('Bilal leaves the group', () => b.run(`return !view.groups.length && room === 'everyone'`));
+  await until('and the others see it', () => c.run(`return view.groups[0].members.length === 2`));
+  await a.shot('group.png');
+  await a.run(`$('removeBtn').click()`); await sleep(200); await a.shot('delete-group.png');
+  assert.equal(await a.run(`return $('confirmYes').textContent`), 'Delete group');
+  await a.run(`$('confirmYes').click()`);
+  await until('the owner deletes the group', () => a.run(`return !view.groups.length`));
+  await until('it goes from Chitra too, even while it is open', () => c.run(`return !view.groups.length && room === 'everyone'`));
+  await goTo(b, 'Asha');
+
+  const gone = new Promise((r) => b.proc.once('exit', r));
+  b.proc.kill();
+  await gone;
+  await goTo(a, 'Bilal');
+  await until('Bilal shows as offline', () => a.run(`return $('notice').textContent.includes('offline')`));
+  await say(a, 'See this when you are back');
+  await a.shot('offline.png');
+  const b2 = await open('Bilal', 9344);
+  await until('the waiting message is delivered', sees(a, 'See this when you are back'));
+  await goTo(b2, 'Asha');
+  assert.equal(await a.run(`return view.people.filter((p) => p.name === 'Bilal').length`), 1, 'one Bilal after the restart');
+  await until('and read after the restart', sees(b2, 'See this when you are back'));
+  await a.run(`$('settingsBtn').click()`); await sleep(300); await a.shot('settings.png');
+
+  for (const x of [a, b, c, b2]) assert.deepEqual(x.errors, [], `${x.name} logged errors`);
+  console.log('ALL PASSED');
+})().catch((e) => { console.error('FAILED', e.message); process.exitCode = 1; for (const x of apps) if (x.errors?.length) console.error(x.name, x.errors); }).finally(async () => {
+  for (const x of apps) x.proc.kill();
+  await sleep(800);
+  if (!process.exitCode) fs.rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); else console.error('logs in', base);
+  process.exit();
+});

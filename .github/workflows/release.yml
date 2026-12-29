@@ -1,0 +1,129 @@
+# Builds every installer, runs the Windows, Mac and Ubuntu ones on their own systems, and
+# publishes them as a GitHub release. Start it from the Actions tab: it releases the version in
+# package.json, so raise that first.
+name: Release
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          v=$(node -p "require('./package.json').version")
+          if gh release view "v$v" >/dev/null 2>&1; then echo "::error::v$v is already released. Raise the version in package.json."; exit 1; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+  desktop:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: sudo apt-get update -q && sudo apt-get install -yq nsis
+      - run: build/tools.sh
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with: { name: desktop, path: dist/, compression-level: 0 }
+
+  android:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+      SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - run: npm ci
+      - run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0" "ndk;26.1.10909125" > /dev/null
+      - name: Put the signing key in place
+        run: |
+          umask 077
+          mkdir -p ~/.config/lancomm-signing
+          if [ -n "$SIGNING_KEY" ]; then
+            printf %s "$SIGNING_KEY" | base64 -d > ~/.config/lancomm-signing/lancomm.jks
+            printf %s "$SIGNING_PASSWORD" > ~/.config/lancomm-signing/password
+          fi
+      - run: build/android.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: android, path: dist/, compression-level: 0 }
+
+  windows:
+    needs: desktop
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: actions/download-artifact@v4
+        with: { name: desktop, path: dist }
+      - name: Install it
+        shell: pwsh
+        run: |
+          $p = Start-Process -Wait -PassThru (Get-Item dist/*Windows.exe).FullName '/S'
+          if ($p.ExitCode) { throw "the installer ended with $($p.ExitCode)" }
+          netsh advfirewall firewall show rule name=LANComm
+          if ($LASTEXITCODE) { throw 'no firewall rule' }
+      - run: node test/e2e.js "C:\Program Files\LANComm\LANComm.exe"
+      - name: Uninstall it
+        shell: pwsh
+        run: |
+          Start-Process -Wait 'C:\Program Files\LANComm\Uninstall.exe' '/S'
+          for ($i = 0; $i -lt 30 -and (Test-Path 'C:\Program Files\LANComm\LANComm.exe'); $i++) { Start-Sleep 1 }
+          if (Test-Path 'C:\Program Files\LANComm\LANComm.exe') { throw 'still installed' }
+
+  mac:
+    needs: desktop
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: actions/download-artifact@v4
+        with: { name: desktop, path: dist }
+      - run: unzip -q dist/*Mac-Apple-silicon.zip -d app && codesign --verify --deep --strict app/LANComm.app
+      - run: node test/e2e.js "$PWD/app/LANComm.app/Contents/MacOS/LANComm"
+
+  ubuntu:
+    needs: desktop
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: actions/download-artifact@v4
+        with: { name: desktop, path: dist }
+      - run: sudo apt-get update -q && sudo apt-get install -yq ./dist/*Ubuntu.deb
+      - run: node test/e2e.js /opt/LANComm/lancomm
+
+  publish:
+    needs: [version, android, windows, mac, ubuntu]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: dist, merge-multiple: true }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          V: v${{ needs.version.outputs.version }}
+        run: gh release create "$V" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "LANComm $V" --generate-notes

@@ -1,0 +1,799 @@
+// One running copy of LANComm: its links to the others, the rooms it shares with each of
+// them, and the messages and files it holds.
+const tls = require('node:tls');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { pipeline } = require('node:stream/promises');
+const { Transform } = require('node:stream');
+const { EventEmitter } = require('node:events');
+const { writeFrame, readFrames } = require('./wire');
+const { loadIdentity, peerIdOfSocket, verify } = require('./identity');
+const { Store } = require('./store');
+const { Discovery, PROTOCOL } = require('./discovery');
+const { version: VERSION } = require('../../package.json');
+
+const EVERYONE = 'everyone';
+const BASE_PORT = 47800;
+const LINK_DEAD_MS = 20000;
+const RESYNC_MS = 10 * 60000;
+const AUTO_DOWNLOAD = 25 * 1024 * 1024;
+const AUTO_DOWNLOAD_AGE = 7 * 864e5;
+const MAX_TEXT = 20000;
+const MAX_SKEW = 60000;
+const PARALLEL_DOWNLOADS = 3;
+const MAX_WAIT = 15000;
+const KINDS = ['text', 'file', 'call', 'delete'];
+
+const isId = (s) => typeof s === 'string' && /^[0-9a-f]{32}$/.test(s);
+const isMessageId = (s) => typeof s === 'string' && /^[0-9a-f-]{36}$/.test(s);
+const cleanName = (s) => String(s || '').replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, '').trim().slice(0, 40);
+const dmRoom = (a, b) => `d-${[a, b].sort().join('-')}`;
+const messageText = (m) => JSON.stringify(['lancomm-message-1', m.id, m.room, m.from, m.name, m.ts, m.kind, m.text,
+  m.file ? [m.file.name, m.file.size, m.file.sha256] : null]);
+const groupText = (g) => JSON.stringify(['lancomm-group-1', g.id, g.rev, g.name, g.members, g.names, g.former, !!g.deleted]);
+const leaveText = (id, rev) => JSON.stringify(['lancomm-leave-1', id, rev]);
+// Who is in a group: those its owner listed, less those who have left since.
+const membersOf = (g) => g.members.filter((m) => !(g.left?.[m]?.rev >= g.rev));
+const ownerOf = (id) => /^g-([0-9a-f]{32})-[0-9a-f]{16}$/.exec(id)?.[1];
+const isNewer = (a, b) => { const [x, y] = [a, b].map((v) => String(v).split('.').map(Number)); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return false; };
+
+function safeFileName(name) {
+  let s = path.basename(String(name).replace(/\\/g, '/')).replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff<>:"/\\|?*]/g, '_').replace(/^\.+/, '').replace(/[. ]+$/, '');
+  if (/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(s)) s = `_${s}`;
+  const ext = path.extname(s).slice(0, 20);
+  return (s.slice(0, s.length - path.extname(s).length).slice(0, 120) + ext) || 'file';
+}
+
+async function sha256(file) {
+  const h = crypto.createHash('sha256');
+  for await (const chunk of fs.createReadStream(file)) h.update(chunk);
+  return h.digest('hex');
+}
+
+class Node extends EventEmitter {
+  constructor({ dir, device = null, downloads, host, platform, udpPort = BASE_PORT, tcpPorts, discovery = true, sweep = true }) {
+    super();
+    Object.assign(this, { dir, device, downloads, host, platform, udpPort, useDiscovery: discovery, sweep });
+    this.tcpPorts = tcpPorts || Array.from({ length: 9 }, (_, i) => BASE_PORT + i);
+    this._clear();
+  }
+
+  _clear() {
+    this.stopped = false;
+    this.boot = crypto.randomUUID();
+    this.links = new Map(); // peer id -> { socket, boot, initiator, seen }
+    this.dials = new Map(); // address -> { busy, next, wait }
+    this.heard = new Map(); // peer id -> { since, last } for peers heard but not linked
+    this.transfers = new Map(); // message id -> { got, size, state }
+    this.queue = [];
+    this.gives = new Map(); // token -> resolve(socket), for files the other side must send to us
+    this.others = new Map(); // id -> { older, last } for devices whose version cannot talk to this one
+    this.late = new Map(); // room -> { count, m } for messages that waited for us, told of together
+  }
+
+  async start(anew = false) {
+    this.me = await loadIdentity(this.dir, this.device, anew);
+    this.store = new Store(this.dir);
+    this.state = this.store.state;
+    fs.mkdirSync(path.join(this.dir, 'files'), { recursive: true });
+    this.server = tls.createServer({
+      key: this.me.key, cert: this.me.cert, requestCert: true, rejectUnauthorized: false, minVersion: 'TLSv1.3', handshakeTimeout: 8000,
+    }, (socket) => this._accepted(socket));
+    this.server.on('tlsClientError', () => {});
+    this.port = await this._listen();
+    if (this.useDiscovery) {
+      this.discovery = new Discovery({ id: this.me.id, boot: this.boot, udpPort: this.udpPort, tcpPort: this.port, sweep: this.sweep });
+      this.discovery.known = () => [...new Set([
+        ...Object.entries(this.state.people).filter(([id]) => !this.links.has(id)).map(([, p]) => p.ip),
+        ...(this.state.settings.addresses || []),
+      ])].filter(Boolean);
+      this.discovery.on('peer', (p) => this._heardPeer(p));
+      this.discovery.on('other-version', ({ id, older }) => { this.others.set(id, { older, last: Date.now() }); });
+      await this.discovery.start();
+    }
+    this.timers = [setInterval(() => this._tick(), 5000), setInterval(() => {
+      for (const id of this.links.keys()) this._offerHistory(id);
+    }, RESYNC_MS)];
+  }
+
+  async _listen() {
+    for (const port of this.tcpPorts) {
+      const ok = await new Promise((resolve, reject) => {
+        const failed = (e) => (e.code === 'EADDRINUSE' || e.code === 'EACCES' ? resolve(false) : reject(e));
+        this.server.once('error', failed);
+        this.server.listen(port, '0.0.0.0', () => { this.server.off('error', failed); resolve(true); });
+      });
+      if (ok) return this.server.address().port;
+    }
+    throw new Error(`Ports ${this.tcpPorts[0]} to ${this.tcpPorts.at(-1)} are all in use on this computer.`);
+  }
+
+  stop() {
+    this.stopped = true;
+    clearTimeout(this.lateTimer);
+    (this.timers || []).forEach(clearInterval);
+    if (this.discovery) this.discovery.stop();
+    for (const l of this.links.values()) l.socket.destroy();
+    this.server.close();
+    this.store.close();
+  }
+
+  // ---- links -------------------------------------------------------------------------
+
+  _heardPeer({ id, ip, port }) {
+    if (id === this.me.id) return this.dial(ip, port); // a twin: see _twin
+    if (this.links.has(id)) return;
+    const now = Date.now();
+    const h = this.heard.get(id);
+    this.heard.set(id, { since: h && now - h.last < 30000 ? h.since : now, last: now, ip });
+    this.dial(ip, port);
+  }
+
+  dial(ip, port) {
+    const key = `${ip}:${port}`;
+    const d = this.dials.get(key) || { busy: false, next: 0, wait: 2000 };
+    if (d.busy || Date.now() < d.next) return;
+    d.busy = true;
+    this.dials.set(key, d);
+    const socket = this._connect(ip, port);
+    const settle = (ok) => {
+      if (!d.busy) return;
+      d.busy = false;
+      d.wait = ok ? 2000 : Math.min(d.wait * 2, MAX_WAIT);
+      d.next = Date.now() + (ok ? 2000 : d.wait);
+    };
+    socket.on('error', () => settle(false));
+    socket.on('close', () => settle(false));
+    socket.on('secureConnect', () => {
+      const id = peerIdOfSocket(socket);
+      if (!id) return socket.destroy();
+      settle(true);
+      this._hello(socket);
+      if (id === this.me.id) return readFrames(socket, (f) => this._twin(socket, f));
+      readFrames(socket, (f) => this._frame(id, socket, this.me.id, f));
+    });
+  }
+
+  _connect(ip, port) {
+    const socket = tls.connect({ host: ip, port, key: this.me.key, cert: this.me.cert, rejectUnauthorized: false, minVersion: 'TLSv1.3' });
+    socket.setNoDelay(true);
+    socket.setTimeout(6000, () => { if (!socket.ready) socket.destroy(new Error('timed out')); });
+    socket.once('secureConnect', () => { socket.ready = true; socket.setTimeout(0); });
+    return socket;
+  }
+
+  _accepted(socket) {
+    socket.setNoDelay(true);
+    socket.on('error', () => {});
+    const id = peerIdOfSocket(socket);
+    if (!id) return socket.destroy();
+    if (id === this.me.id) { this._hello(socket); return readFrames(socket, (f) => this._twin(socket, f)); }
+    let first = true;
+    const idle = setTimeout(() => { if (first) socket.destroy(); }, 8000);
+    readFrames(socket, (f) => {
+      if (first) {
+        first = false;
+        clearTimeout(idle);
+        if (f.t === 'get') { this._serve(id, socket, f); return true; }
+        if (f.t === 'give') {
+          const take = this.gives.get(f.token);
+          if (!take || take.from !== id) { socket.destroy(); return true; }
+          this.gives.delete(f.token);
+          take.resolve({ socket, size: f.size });
+          return true;
+        }
+        this._hello(socket);
+      }
+      return this._frame(id, socket, id, f);
+    });
+  }
+
+  // Another device holds this very identity, and has proved it by connecting with its key: a
+  // copied disk, or two accounts on one computer. One of the two takes a new identity.
+  _twin(socket, f) {
+    if (f.t === 'hello' && typeof f.boot === 'string' && this.boot > f.boot && !this.changing) {
+      this.changing = true;
+      this.stop();
+      setTimeout(async () => {
+        this._clear();
+        await this.start(true);
+        this.changing = false;
+        this.emit('reset');
+      }, 200);
+    } else if (f.t === 'hello') {
+      setTimeout(() => socket.destroy(), 1000);
+    }
+    return true;
+  }
+
+  _hello(socket) {
+    writeFrame(socket, { t: 'hello', v: PROTOCOL, version: VERSION, name: this.state.name, host: this.host, platform: this.platform, boot: this.boot, port: this.port });
+  }
+
+  _frame(id, socket, initiator, f) {
+    if (f.t === 'hello') return void this._welcome(id, socket, initiator, f);
+    const link = this.links.get(id);
+    if (!link || link.socket !== socket) return;
+    link.seen = Date.now();
+    try {
+      this._handle(id, f);
+    } catch (e) {
+      console.error('bad frame from', id, f.t, e.message);
+    }
+  }
+
+  _welcome(id, socket, initiator, f) {
+    if (f.v !== PROTOCOL) { this.others.set(id, { older: !(f.v > PROTOCOL), last: Date.now() }); return socket.destroy(); }
+    const old = this.links.get(id);
+    if (old && old.socket !== socket) {
+      // Both sides may dial at once. Both keep the one started by the smaller id.
+      const take = old.boot !== f.boot || initiator === old.initiator || initiator < old.initiator;
+      if (!take) return socket.destroy();
+      old.socket.destroy();
+    }
+    const fresh = !old || old.socket !== socket;
+    this.links.set(id, { socket, boot: f.boot, initiator, seen: Date.now() });
+    this.heard.delete(id);
+    this.state.people[id] = {
+      name: cleanName(f.name) || 'Someone', host: cleanName(f.host), platform: cleanName(f.platform), version: cleanName(f.version),
+      ip: (socket.remoteAddress || '').replace('::ffff:', ''),
+      port: Number.isInteger(f.port) ? f.port : BASE_PORT, seen: Date.now(),
+    };
+    this.store.save();
+    if (fresh) {
+      socket.on('close', () => {
+        if (this.links.get(id)?.socket !== socket) return;
+        this.links.delete(id);
+        if (this.state.people[id]) this.state.people[id].seen = Date.now();
+        this.store.save();
+        this.emit('offline', id);
+        this.emit('change');
+      });
+      // Former members too: they may have been away when they were removed or the group was deleted.
+      for (const g of Object.values(this.state.groups)) if (g.members.includes(id) || g.former.includes(id)) this._tellGroup(id, g);
+      this._offerHistory(id);
+      this._resumeFiles(id);
+      this.emit('online', id);
+      this._pump();
+    }
+    this.emit('change');
+  }
+
+  _tick() {
+    const now = Date.now();
+    for (const [, l] of this.links) {
+      if (now - l.seen > LINK_DEAD_MS) l.socket.destroy();
+      else writeFrame(l.socket, { t: 'ping' });
+    }
+    let changed = false;
+    for (const [id, h] of this.heard) {
+      if (now - h.last > 30000) { this.heard.delete(id); changed = true; }
+    }
+    for (const [id, o] of this.others) if (now - o.last > 60000) { this.others.delete(id); changed = true; }
+    if (changed || this.heard.size || this.others.size) this.emit('change');
+  }
+
+  to(id, frame) {
+    const l = this.links.get(id);
+    return l ? writeFrame(l.socket, frame) : false;
+  }
+
+  // ---- rooms -------------------------------------------------------------------------
+
+  canAccess(room, id) {
+    if (room === EVERYONE) return true;
+    if (typeof room !== 'string') return false;
+    if (room.startsWith('d-')) {
+      const [, a, b] = room.split('-');
+      return isId(a) && isId(b) && a < b && room === `d-${a}-${b}` && (id === a || id === b);
+    }
+    const g = Object.hasOwn(this.state.groups, room) ? this.state.groups[room] : null;
+    return !!g && !g.deleted && membersOf(g).includes(id);
+  }
+
+  _online(room) {
+    return [...this.links.keys()].filter((id) => this.canAccess(room, id));
+  }
+
+  toRoom(room, frame) {
+    if (!this.canAccess(room, this.me.id)) return;
+    for (const id of this._online(room)) this.to(id, frame);
+  }
+
+  _tellGroup(to, g) { this.to(to, { t: 'group', g: { ...g, hidden: undefined, joined: undefined } }); }
+
+  _tellAll(g) { for (const id of new Set([...g.members, ...g.former])) if (id !== this.me.id) this._tellGroup(id, g); }
+
+  _signGroup(old, { id, name, members, deleted }) {
+    const g = {
+      id, rev: old ? old.rev + 1 : 1, name, members, names: members.map((m) => (m === this.me.id ? this.state.name : this.state.people[m]?.name || '')),
+      former: old ? [...new Set([...old.former, ...old.members])].filter((m) => !members.includes(m)) : [],
+      deleted: !!deleted, key: this.me.pub,
+    };
+    g.sig = this.me.sign(groupText(g));
+    g.joined = old?.joined || Date.now();
+    this.state.groups[id] = g;
+    if (deleted) this._forget(id);
+    this.store.save();
+    this._tellAll(g);
+    this.emit('change');
+    return g;
+  }
+
+  _own(id) {
+    const g = Object.hasOwn(this.state.groups, id) ? this.state.groups[id] : null;
+    if (!g || g.deleted || ownerOf(id) !== this.me.id) throw new Error('Only the person who made this group can do that.');
+    return g;
+  }
+
+  saveGroup({ id, name, members }) {
+    const old = id ? this._own(id) : null;
+    const g = this._signGroup(old, {
+      id: id || `g-${this.me.id}-${crypto.randomBytes(8).toString('hex')}`, name: cleanName(name) || 'Group',
+      members: [...new Set([this.me.id, ...members.filter(isId)])],
+    });
+    for (const m of g.members) if (this.links.has(m)) this._offerRoom(m, g.id);
+    return g.id;
+  }
+
+  // Takes the group and its messages off every member's device, now or when they are next here.
+  deleteGroup(id) { this._signGroup(this._own(id), { id, name: '', members: [], deleted: true }); }
+
+  leaveGroup(id) {
+    const g = this.state.groups[id];
+    if (!g || !this.canAccess(id, this.me.id)) throw new Error('You are not in this group.');
+    if (ownerOf(id) === this.me.id) throw new Error('You made this group, so delete it instead.');
+    g.left = { ...g.left, [this.me.id]: { rev: g.rev, key: this.me.pub, sig: this.me.sign(leaveText(id, g.rev)) } };
+    g.hidden = true;
+    this._forget(id);
+    this._tellAll(g);
+    this.emit('change');
+  }
+
+  // Takes a conversation off this device only.
+  removeRoom(room) {
+    const g = Object.hasOwn(this.state.groups, room) ? this.state.groups[room] : null;
+    if (g && this.canAccess(room, this.me.id)) throw new Error('Leave or delete the group instead.');
+    if (g) g.hidden = true;
+    this._forget(room);
+    const other = room.startsWith('d-') ? room.split('-').slice(1).find((x) => x !== this.me.id) : null;
+    // Someone who is away also leaves the list, until they are seen again.
+    if (other && !this.links.has(other)) delete this.state.people[other];
+    this.store.save();
+    this.emit('change');
+  }
+
+  _forget(room) {
+    for (const { m } of this.store.byRoom.get(room) || []) if (m.file) this._dropFile(m.id);
+    this.store.forget(room);
+    this.store.save();
+  }
+
+  // Stops offering a file. A copy the app made for itself goes; anything in a person's folders stays.
+  _dropFile(id) {
+    const file = this.state.files[id];
+    delete this.state.files[id];
+    this.queue = this.queue.filter((x) => x !== id);
+    if (this.transfers.get(id)?.state === 'waiting') this.transfers.delete(id);
+    if (file && path.resolve(file).startsWith(path.resolve(this.dir) + path.sep) && !Object.values(this.state.files).includes(file)
+      && !path.resolve(file).startsWith(path.resolve(this.downloads) + path.sep)) fs.rm(file, { force: true }, () => {});
+  }
+
+  _group(from, g) {
+    const owner = typeof g?.id === 'string' && ownerOf(g.id);
+    if (!owner || !Array.isArray(g.members) || !Array.isArray(g.former) || g.members.length > 500 || g.former.length > 2000) return;
+    if (![...g.members, ...g.former].every(isId) || !Number.isInteger(g.rev)) return;
+    if (!Array.isArray(g.names) || g.names.length !== g.members.length || typeof g.name !== 'string' || g.name.length > 40) return;
+    const old = Object.hasOwn(this.state.groups, g.id) ? this.state.groups[g.id] : null;
+    if (!old && !g.members.includes(this.me.id)) return;
+    let changed = false;
+    if ((!old || g.rev > old.rev) && verify(owner, g.key, groupText(g), g.sig)) {
+      const mine = g.members.includes(this.me.id);
+      this.state.groups[g.id] = {
+        id: g.id, rev: g.rev, name: g.name, members: g.members, names: g.names, former: g.former, deleted: !!g.deleted, key: g.key, sig: g.sig,
+        joined: old?.members.includes(this.me.id) ? old.joined : Date.now(), hidden: old?.hidden && !mine,
+        left: Object.fromEntries(Object.entries(old?.left || {}).filter(([, l]) => l.rev >= g.rev)),
+      };
+      g.members.forEach((id, i) => {
+        if (id !== this.me.id && !this.state.people[id]) this.state.people[id] = { name: cleanName(g.names[i]) || 'Someone', host: '', platform: '', ip: '', port: 0, seen: 0 };
+      });
+      if (g.deleted) this._forget(g.id);
+      changed = true;
+    }
+    const now = this.state.groups[g.id];
+    if (!now) return;
+    for (const [id, l] of Object.entries(g.left || {}).slice(0, 500)) if (this._leave(now, id, l)) changed = true;
+    if (!changed) return;
+    this.store.save();
+    const latest = this.state.groups[g.id];
+    this._tellAll(latest);
+    if (this.canAccess(g.id, this.me.id)) for (const id of membersOf(latest)) if (this.links.has(id)) this._offerRoom(id, g.id);
+    this.emit('change');
+  }
+
+  _leave(g, id, l) {
+    if (g.deleted || !isId(id) || !g.members.includes(id) || !Number.isInteger(l?.rev) || this.state.leaves[l.sig]) return false;
+    if (g.left?.[id]?.rev >= l.rev || !verify(id, l.key, leaveText(g.id, l.rev), l.sig)) return false;
+    if (ownerOf(g.id) === this.me.id) {
+      this.state.leaves[l.sig] = 1; // once: the owner may add them back later
+      this._signGroup(g, { id: g.id, name: g.name, members: g.members.filter((m) => m !== id) });
+      return false;
+    }
+    if (l.rev < g.rev) return false;
+    g.left = { ...g.left, [id]: { rev: l.rev, key: l.key, sig: l.sig } };
+    return true;
+  }
+
+  // ---- messages ----------------------------------------------------------------------
+
+  _post(room, kind, text, file) {
+    if (!this.canAccess(room, this.me.id)) throw new Error('You are not in this conversation.');
+    const m = { id: crypto.randomUUID(), room, from: this.me.id, name: this.state.name, ts: Date.now(), kind, text, key: this.me.pub };
+    if (file) m.file = file;
+    m.sig = this.me.sign(messageText(m));
+    return m;
+  }
+
+  _publish(m) {
+    const row = this.store.add(m, m.ts);
+    this.emit('message', row);
+    for (const id of this._online(m.room)) this.to(id, { t: 'msg', m });
+    return row;
+  }
+
+  sendText(room, text) {
+    text = String(text).trim();
+    if (!text) return null;
+    if (text.length > MAX_TEXT) throw new Error(`A message can be up to ${MAX_TEXT} characters. Send this as a file instead.`);
+    return this._publish(this._post(room, 'text', text));
+  }
+
+  // Takes back one's own message on every device that has it.
+  deleteMessage(id) {
+    const row = this.store.byId.get(id);
+    if (!row || row.m.from !== this.me.id) throw new Error('You can only delete your own messages.');
+    this._publish(this._post(row.m.room, 'delete', id));
+    this._dropFile(id);
+    this.store.save();
+  }
+
+  logCall(room) { return this._publish(this._post(room, 'call', '')); }
+
+  async sendFile(room, file, name = path.basename(file)) {
+    const st = await fs.promises.stat(file);
+    if (!st.isFile()) throw new Error(`${path.basename(file)} is a folder. Zip it first, then send the zip.`);
+    const hash = await sha256(file);
+    const m = this._post(room, 'file', '', { name, size: st.size, sha256: hash });
+    this.state.files[m.id] = file;
+    this.store.save();
+    return this._publish(m);
+  }
+
+  async sendBytes(room, name, bytes) {
+    const file = path.join(this.dir, 'files', `${Date.now()}-${safeFileName(name)}`);
+    await fs.promises.writeFile(file, bytes);
+    return this.sendFile(room, file, name);
+  }
+
+  _valid(m, via) {
+    if (!m || !isMessageId(m.id) || !isId(m.from) || !KINDS.includes(m.kind)) return false;
+    if (typeof m.text !== 'string' || m.text.length > MAX_TEXT || typeof m.name !== 'string' || !Number.isFinite(m.ts)) return false;
+    if (!this.canAccess(m.room, this.me.id) || !this.canAccess(m.room, via)) return false;
+    if (!this.canAccess(m.room, m.from) && !this.state.groups[m.room]?.former.includes(m.from)) return false;
+    if ((m.kind === 'file') !== !!m.file) return false;
+    if (m.file && (typeof m.file.name !== 'string' || !Number.isSafeInteger(m.file.size) || m.file.size < 0 || !/^[0-9a-f]{64}$/.test(m.file.sha256))) return false;
+    return verify(m.from, m.key, messageText(m), m.sig);
+  }
+
+  _receive(via, m, live) {
+    if (this.store.has(m?.id)) return this.to(via, { t: 'got', id: m.id });
+    if (!this._valid(m, via)) return;
+    const now = Date.now();
+    // A computer with a wrong clock must not throw the conversation out of order.
+    const at = live && Math.abs(now - m.ts) > MAX_SKEW ? now : Math.min(m.ts, now);
+    // History handed to a newcomer is not news; a message that waited for us is.
+    const fresh = m.from !== this.me.id && m.kind !== 'delete' && (live || m.ts > Math.max(this.state.since, this.state.groups[m.room]?.joined || 0));
+    const row = this.store.add(m, at, fresh);
+    if (m.kind === 'delete') this._dropFile(m.text);
+    this.to(via, { t: 'got', id: m.id });
+    if (!this.state.people[m.from] && m.from !== this.me.id) {
+      this.state.people[m.from] = { name: cleanName(m.name) || 'Someone', host: '', platform: '', ip: '', port: 0, seen: m.ts };
+      this.store.save();
+    }
+    this.emit('message', row);
+    if (this.store.hidden(row)) return;
+    if (fresh && live) this.emit('news', m, 1);
+    else if (fresh) this._tellLate(m);
+    if (m.file && m.file.size <= AUTO_DOWNLOAD && now - m.ts < AUTO_DOWNLOAD_AGE) this.download(m.id);
+  }
+
+  _tellLate(m) {
+    this.late.set(m.room, { count: (this.late.get(m.room)?.count || 0) + 1, m });
+    clearTimeout(this.lateTimer);
+    this.lateTimer = setTimeout(() => {
+      for (const { m: last, count } of this.late.values()) this.emit('news', last, count);
+      this.late.clear();
+    }, 1200);
+  }
+
+  // Each side says what it holds and is sent what it lacks. This is also how a message
+  // written to someone who was away reaches them, from anyone who has it.
+  _offerRoom(id, room) {
+    this.to(id, { t: 'have', room, ids: this.store.known(room) });
+  }
+
+  _offerHistory(id) {
+    this._offerRoom(id, dmRoom(this.me.id, id));
+    for (const g of Object.keys(this.state.groups)) if (this.canAccess(g, id) && this.canAccess(g, this.me.id)) this._offerRoom(id, g);
+    // Spread out, so that a newcomer is not sent the same history by the whole office at once.
+    setTimeout(() => { if (!this.stopped) this._offerRoom(id, EVERYONE); }, Math.random() * 3000);
+  }
+
+  _handle(id, f) {
+    switch (f.t) {
+      case 'ping': return;
+      case 'msg': return this._receive(id, f.m, true);
+      case 'old': return this._receive(id, f.m, false);
+      case 'got': return this._delivered(id, f.id);
+      case 'group': return this._group(id, f.g);
+      case 'have': {
+        if (!Array.isArray(f.ids) || !this.canAccess(f.room, id) || !this.canAccess(f.room, this.me.id)) return;
+        const theirs = new Set(f.ids);
+        for (const r of this.store.recent(f.room)) {
+          if (theirs.has(r.m.id)) this._delivered(id, r.m.id);
+          else if (!this.store.hidden(r)) this.to(id, { t: 'old', m: r.m });
+        }
+        return;
+      }
+      case 'call':
+        if (this.canAccess(f.d?.room, id) && this.canAccess(f.d.room, this.me.id)) this.emit('signal', id, f.d);
+        return;
+      case 'fetch': return this._giveFile(id, f);
+      case 'nofile': return this.gives.get(f.token)?.from === id && this.gives.get(f.token).reject(new Error('not there'));
+    }
+  }
+
+  _delivered(id, messageId) {
+    const row = this.store.byId.get(messageId);
+    if (!row || row.m.from !== this.me.id || row.m.room !== dmRoom(this.me.id, id)) return;
+    if (this.store.markDelivered(messageId)) this.emit('delivered', messageId);
+  }
+
+  // ---- files -------------------------------------------------------------------------
+
+  async _openFor(id, messageId, offset) {
+    const row = this.store.byId.get(messageId);
+    const file = this.state.files[messageId];
+    if (!row || !row.m.file || !file || this.store.hidden(row) || !this.canAccess(row.m.room, id) || !Number.isSafeInteger(offset) || offset < 0) return null;
+    const st = await fs.promises.stat(file).catch(() => null);
+    if (!st || st.size !== row.m.file.size || offset > st.size) return null;
+    return { size: st.size, stream: fs.createReadStream(file, { start: offset }) };
+  }
+
+  async _serve(id, socket, { id: messageId, offset }) {
+    const f = await this._openFor(id, messageId, offset);
+    if (!f) { writeFrame(socket, { t: 'no' }); return socket.end(); }
+    writeFrame(socket, { t: 'ok', size: f.size });
+    await pipeline(f.stream, socket).catch(() => {});
+  }
+
+  // The other side could not reach us, so we open the connection and send the file down it.
+  async _giveFile(id, { id: messageId, offset, token }) {
+    const f = await this._openFor(id, messageId, offset);
+    const p = this.state.people[id];
+    if (!f || !p) { f?.stream.destroy(); return this.to(id, { t: 'nofile', token }); }
+    const socket = this._connect(p.ip, p.port);
+    socket.on('error', () => { f.stream.destroy(); this.to(id, { t: 'nofile', token }); });
+    socket.once('secureConnect', async () => {
+      if (peerIdOfSocket(socket) !== id) return socket.destroy(new Error('someone else answered'));
+      writeFrame(socket, { t: 'give', token, size: f.size });
+      await pipeline(f.stream, socket).catch(() => {});
+    });
+  }
+
+  _askFor(id, messageId, offset) {
+    const p = this.state.people[id];
+    const direct = new Promise((resolve, reject) => {
+      const socket = this._connect(p.ip, p.port);
+      let answered = false;
+      socket.on('error', (e) => { if (!answered) reject(e); });
+      socket.on('close', () => { if (!answered) reject(new Error('closed')); });
+      socket.once('secureConnect', () => {
+        if (peerIdOfSocket(socket) !== id) return socket.destroy(new Error('someone else answered'));
+        writeFrame(socket, { t: 'get', id: messageId, offset });
+        readFrames(socket, (f) => {
+          answered = true;
+          if (f.t === 'ok') resolve({ socket, size: f.size });
+          else { socket.destroy(); reject(Object.assign(new Error('not there'), { final: true })); }
+          return true;
+        });
+      });
+    });
+    return direct.catch((e) => {
+      if (e.final) throw e;
+      const token = crypto.randomUUID();
+      return new Promise((resolve, reject) => {
+        this.gives.set(token, { from: id, resolve, reject });
+        setTimeout(() => { if (this.gives.delete(token)) reject(new Error('timed out')); }, 15000).unref();
+        if (!this.to(id, { t: 'fetch', id: messageId, offset, token })) reject(new Error('offline'));
+      });
+    });
+  }
+
+  fileState(messageId) {
+    const t = this.transfers.get(messageId);
+    if (t) return { state: t.state, got: t.got };
+    const file = this.state.files[messageId];
+    if (file) return { state: fs.existsSync(file) ? 'here' : 'gone' };
+    return { state: 'remote' };
+  }
+
+  // Downloads that were waiting or cut off when the app last closed.
+  _resumeFiles(id) {
+    for (const [room, list] of this.store.byRoom) {
+      if (!this.canAccess(room, id)) continue;
+      for (const { m } of list) {
+        if (m.file && m.from !== this.me.id && m.file.size <= AUTO_DOWNLOAD && Date.now() - m.ts < AUTO_DOWNLOAD_AGE && !this.state.files[m.id]) this.download(m.id);
+      }
+    }
+  }
+
+  download(messageId) {
+    const row = this.store.byId.get(messageId);
+    if (!row?.m.file || this.store.hidden(row) || this.transfers.has(messageId)) return;
+    if (this.fileState(messageId).state === 'here') return;
+    this.transfers.set(messageId, { state: 'waiting', got: 0 });
+    this.queue.push(messageId);
+    this.emit('file', messageId);
+    this._pump();
+  }
+
+  // A file whose holders are all away stays in the queue and starts when one is back.
+  _pump() {
+    for (const messageId of [...this.queue]) {
+      if ([...this.transfers.values()].filter((t) => t.state === 'loading').length >= PARALLEL_DOWNLOADS) return;
+      const m = this.store.byId.get(messageId)?.m;
+      if (!m) { this.queue.splice(this.queue.indexOf(messageId), 1); continue; }
+      const holders = this._online(m.room).sort((a, b) => (b === m.from) - (a === m.from));
+      if (!holders.length) continue;
+      this.queue.splice(this.queue.indexOf(messageId), 1);
+      this._download(m, holders);
+    }
+  }
+
+  async _download(m, holders) {
+    const t = this.transfers.get(m.id);
+    t.state = 'loading';
+    this.emit('file', m.id);
+    const part = path.join(this.dir, 'files', `${m.id}.part`);
+    let done = null;
+    for (const id of holders) {
+      try {
+        await this._pull(id, m, part, t);
+        done = await this._keep(m, part);
+        break;
+      } catch (e) {
+        if (e.code === 'ENOSPC') { t.error = 'disk'; break; }
+      }
+    }
+    this.transfers.delete(m.id);
+    if (done && !this.store.has(m.id)) {
+      // The conversation went while this was on its way; the file itself is safely in Downloads.
+    } else if (done) {
+      this.state.files[m.id] = done;
+      this.store.save();
+    } else if (t.error === 'disk') {
+      this.emit('problem', `Not enough disk space for ${m.file.name}.`);
+    } else if (!holders.includes(m.from) && !this.stopped) {
+      // Nobody here has it yet; try again when the sender is back.
+      this.transfers.set(m.id, { state: 'waiting', got: 0 });
+      this.queue.push(m.id);
+    } else {
+      this.emit('failed', m.id);
+    }
+    this.emit('file', m.id);
+    // The queue may now hold a file nobody online has: it waits for the next arrival.
+    if (this.queue.some((id) => id !== m.id)) setImmediate(() => { if (!this.stopped) this._pumpExcept(m.id); });
+  }
+
+  _pumpExcept(id) {
+    const at = this.queue.indexOf(id);
+    if (at >= 0) this.queue.splice(at, 1);
+    this._pump();
+    if (at >= 0) this.queue.push(id);
+  }
+
+  async _pull(id, m, part, t) {
+    const offset = (await fs.promises.stat(part).catch(() => null))?.size || 0;
+    const start = offset <= m.file.size ? offset : 0;
+    if (start === m.file.size && start > 0) return;
+    const { socket, size } = await this._askFor(id, m.id, start);
+    if (size !== m.file.size) { socket.destroy(); throw new Error('size differs'); }
+    socket.setTimeout(30000, () => socket.destroy(new Error('stalled')));
+    t.got = start;
+    let told = 0;
+    const count = new Transform({
+      transform: (chunk, _e, cb) => {
+        t.got += chunk.length;
+        if (t.got > size) return cb(new Error('too many bytes'));
+        if (Date.now() - told > 200) { told = Date.now(); this.emit('file', m.id); }
+        cb(null, chunk);
+      },
+    });
+    await pipeline(socket, count, fs.createWriteStream(part, { flags: start ? 'a' : 'w', mode: 0o600 }));
+    if (t.got !== size) throw new Error('cut short');
+  }
+
+  async _keep(m, part) {
+    if (await sha256(part) !== m.file.sha256) {
+      await fs.promises.rm(part);
+      throw new Error('contents differ');
+    }
+    await fs.promises.mkdir(this.downloads, { recursive: true });
+    const { name, ext } = path.parse(safeFileName(m.file.name));
+    for (let i = 0; ; i++) {
+      const dest = path.join(this.downloads, i ? `${name} (${i})${ext}` : name + ext);
+      try {
+        // COPYFILE_EXCL never overwrites, and works when downloads is another disk.
+        await fs.promises.copyFile(part, dest, fs.constants.COPYFILE_EXCL);
+      } catch (e) {
+        if (e.code === 'EEXIST') continue;
+        throw e;
+      }
+      await fs.promises.rm(part);
+      return dest;
+    }
+  }
+
+  // ---- what the window shows -----------------------------------------------------------
+
+  setName(name) {
+    this.state.name = cleanName(name);
+    this.store.flush();
+    for (const l of this.links.values()) this._hello(l.socket);
+    this.emit('change');
+  }
+
+  async addAddress(ip) {
+    this.state.settings.addresses = [...new Set([...(this.state.settings.addresses || []), ip])];
+    this.store.save();
+    this.dials.clear();
+    this.discovery?.greet(ip);
+    for (const port of this.tcpPorts.slice(0, 2)) this.dial(ip, port);
+  }
+
+  markRead(room) { return this.store.markRead(room); }
+
+  view() {
+    const now = Date.now();
+    const people = Object.entries(this.state.people).map(([id, p]) => {
+      const h = this.heard.get(id);
+      return { id, ...p, status: this.links.has(id) ? 'online' : h && now - h.since > 15000 ? 'blocked' : 'offline', room: dmRoom(this.me.id, id) };
+    });
+    for (const [id, h] of this.heard) {
+      if (!this.state.people[id] && now - h.since > 15000) people.push({ id, name: h.ip, host: '', ip: h.ip, status: 'blocked', room: dmRoom(this.me.id, id) });
+    }
+    const rooms = {};
+    for (const room of [EVERYONE, ...this.store.byRoom.keys(), ...Object.keys(this.state.groups)]) {
+      const last = this.store.shown(room).at(-1);
+      rooms[room] = { unread: this.store.unread(room), last: last ? this.row(last) : null };
+    }
+    const newest = people.map((p) => p.version).filter((v) => /^\d+\.\d+\.\d+$/.test(v || '')).reduce((a, b) => (isNewer(b, a) ? b : a), VERSION);
+    return {
+      me: { id: this.me.id, name: this.state.name, host: this.host }, port: this.port, people, rooms,
+      groups: Object.values(this.state.groups).filter((g) => !g.deleted && !g.hidden).map((g) => ({
+        id: g.id, name: cleanName(g.name) || 'Group', members: membersOf(g), mine: ownerOf(g.id) === this.me.id, active: this.canAccess(g.id, this.me.id),
+      })),
+      version: VERSION, newer: isNewer(newest, VERSION) ? newest : null, older: [...this.others.values()].filter((o) => o.older).length,
+      tooNew: [...this.others.values()].some((o) => !o.older),
+    };
+  }
+
+  row(r) {
+    const { id, room, from, name, ts, kind, text, file } = r.m;
+    return { id, room, from, name, ts, at: r.at, kind, text, delivered: r.delivered, file: file ? { name: file.name, size: file.size, ...this.fileState(id) } : null };
+  }
+}
+
+module.exports = { Node, EVERYONE, dmRoom, safeFileName };
