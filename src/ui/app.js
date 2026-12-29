@@ -18,6 +18,7 @@ const person = (id) => view.people.find((p) => p.id === id);
 const nameOf = (id) => (id === view.me.id ? view.me.name : person(id)?.name || rows.find((r) => r.from === id)?.name || 'Someone');
 const group = (id) => view.groups.find((g) => g.id === id);
 const dmPerson = (r) => view.people.find((p) => p.room === r);
+const apart = (p) => !!p && (p.removed || p.removedBy);
 const roomName = (r) => (r === 'everyone' ? 'Everyone' : group(r)?.name || dmPerson(r)?.name || 'Conversation');
 const time = (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 const day = (t) => new Date(t).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
@@ -53,7 +54,7 @@ function drawSidebar() {
   const latest = (id) => view.rooms[id]?.last?.at || 0;
   const rank = { online: 0, blocked: 1, offline: 2 };
   const same = new Map();
-  const shown = view.people.filter((p) => !p.removed);
+  const shown = view.people.filter((p) => !apart(p));
   for (const p of shown) same.set(p.name.toLowerCase(), (same.get(p.name.toLowerCase()) || 0) + 1);
   const list = shown.filter((p) => match(p.name, p.host, p.ip))
     .sort((a, b) => rank[a.status] - rank[b.status] || latest(b.room) - latest(a.room) || a.name.localeCompare(b.name));
@@ -227,7 +228,16 @@ async function seen() {
 async function refresh() {
   const had = view && group(room);
   view = await lan.view();
-  if (dmPerson(room)?.removed) Calls.closed(room);
+  if (apart(dmPerson(room)) && !refresh.mine) {
+    Calls.closed(room);
+    const list = inList();
+    toast('That conversation is no longer available.');
+    await openRoom('everyone');
+    if (list) showList();
+    return;
+  }
+  const other = Calls.mine && dmPerson(Calls.mine.room);
+  if (apart(other)) { Calls.closed(other.room); toast('The call ended.'); }
   if (had && !group(room)) {
     // Deleted by its owner, or left.
     Calls.closed(room);
@@ -279,7 +289,7 @@ $('removeBtn').onclick = async () => {
   const [title, text, yes, act] = g?.mine
     ? [`Delete ${name}?`, 'The group and its messages are removed for every member. Files people already received stay in their Downloads.', 'Delete group', lan.deleteGroup]
     : g ? [`Delete ${name}?`, 'You leave the group, and it and its messages are removed from this device. The other members keep it: only the person who made it can delete it for everyone.', 'Delete group', lan.leaveGroup]
-        : p ? [`Delete chat or remove ${name}?`, `Remove person takes ${name} off your list and stops their messages and calls to you, until you restore them in Settings. Delete chat only clears this conversation. Both are on this device only.`, 'Remove person', () => lan.removePerson(p.id)]
+        : p ? [`Delete chat or remove ${name}?`, `Remove person takes you off each other's list, and neither of you can message or call the other, until you restore them in Settings. You still see each other in Everyone and in groups. Delete chat only clears this conversation on this device.`, 'Remove person', () => lan.removePerson(p.id)]
           : ['Delete the messages to everyone?', 'They are removed from this device only.', 'Delete', lan.removeRoom];
   const answer = await confirmed(title, text, yes, p ? 'Delete chat' : '');
   if (!answer) return;
@@ -289,7 +299,7 @@ $('removeBtn').onclick = async () => {
     if (answer === 'yes' && p) Calls.closed(id);
     await (answer === 'other' ? lan.removeRoom : act)(id);
     await refresh();
-    if (!g) { await openRoom((dmPerson(id) && !dmPerson(id).removed) || id === 'everyone' ? id : 'everyone'); }
+    if (!g) { await openRoom((dmPerson(id) && !apart(dmPerson(id))) || id === 'everyone' ? id : 'everyone'); }
     showList();
   } catch (e) { toast(e.message); } finally { refresh.mine = false; }
 };
@@ -370,7 +380,7 @@ function editGroup(g) {
   editing = g;
   $('groupTitle').textContent = g ? 'Edit group' : 'New group';
   $('groupName').value = g?.name || '';
-  const list = view.people.filter((p) => (p.status !== 'blocked' && !p.removed) || g?.members.includes(p.id)).sort((a, b) => a.name.localeCompare(b.name));
+  const list = view.people.filter((p) => (p.status !== 'blocked' && !apart(p)) || g?.members.includes(p.id)).sort((a, b) => a.name.localeCompare(b.name));
   $('groupPeople').replaceChildren(...(list.length ? list.map((p) => el('label', { className: 'check' },
     el('input', { type: 'checkbox', value: p.id, checked: !!g?.members.includes(p.id) }), `${p.name}${p.host ? `, ${p.host}` : ''}`))
     : [el('p', { textContent: 'Nobody else has been seen on this network yet.' })]));
@@ -399,9 +409,16 @@ $('settingsBtn').onclick = async () => {
     const gone = view.people.filter((p) => p.removed);
     $('removedBox').hidden = !gone.length;
     $('removed').replaceChildren(...gone.map((p) => el('div', { className: 'line' }, `${p.name}${p.host ? `, ${p.host}` : ''}`,
-      el('button', { type: 'button', textContent: 'Restore', onclick: async () => { await attempt(lan.restorePerson(p.id)); await refresh(); drawRemoved(); } }))));
+      el('button', { type: 'button', textContent: 'Restore', onclick: async () => { await attempt(lan.restorePerson(p.id)); await refresh(); drawRemoved(); if (p.removedBy) toast(`${p.name} has also removed you. They appear here once they restore you.`); } }))));
   };
   drawRemoved();
+  $('addIpBtn').onclick = () => attempt((async () => {
+    const back = await lan.addAddress($('addIp').value.trim());
+    $('addIp').value = '';
+    toast(back.length ? `${back.join(', ')} restored.` : 'Trying that address. They will appear in the list if LANComm is open there.');
+    await refresh();
+    drawRemoved();
+  })());
   const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
   for (const [box, kind, key] of [['mic', 'audioinput', 'mic'], ['speaker', 'audiooutput', 'speaker']]) {
     const found = devices.filter((d) => d.kind === kind && d.deviceId && d.deviceId !== 'default');
@@ -414,7 +431,6 @@ $('quit').onclick = () => lan.quit();
 $('mic').onchange = () => { localStorage.mic = $('mic').value; if (Calls.mine) toast('The new microphone is used from your next call.'); };
 $('speaker').onchange = () => { localStorage.speaker = $('speaker').value; Calls.setSpeaker($('speaker').value); };
 $('autostart').onchange = () => lan.setAutostart($('autostart').checked).catch((e) => { $('autostart').checked = !$('autostart').checked; toast(e.message); });
-$('addIpBtn').onclick = () => attempt(lan.addAddress($('addIp').value.trim()).then(() => { toast('Trying that address. They will appear in the list if LANComm is open there.'); $('addIp').value = ''; }));
 $('settings').onclose = () => { const n = $('setName').value.trim(); if (n && n !== view.me.name) attempt(lan.setName(n)); };
 $('welcome').oncancel = (e) => e.preventDefault();
 $('welcome').onclose = async () => {

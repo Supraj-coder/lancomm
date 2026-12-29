@@ -64,6 +64,7 @@ class Node extends EventEmitter {
     this.boot = crypto.randomUUID();
     this.links = new Map(); // peer id -> { socket, boot, initiator, seen }
     this.dials = new Map(); // address -> { busy, next, wait }
+    this.wanted = new Set(); // addresses just added by hand: someone removed who answers there is restored
     this.heard = new Map(); // peer id -> { since, last } for peers heard but not linked
     this.transfers = new Map(); // message id -> { got, size, state }
     this.queue = [];
@@ -252,11 +253,13 @@ class Node extends EventEmitter {
       });
       // Former members too: they may have been away when they were removed or the group was deleted.
       for (const g of Object.values(this.state.groups)) if (g.members.includes(id) || g.former.includes(id)) this._tellGroup(id, g);
+      this._tellApart(id); // they may have been away when it changed
       this._offerHistory(id);
       this._resumeFiles(id);
       this.emit('online', id);
       this._pump();
     }
+    if (this.state.removed[id] && this.wanted.delete(this.state.people[id].ip)) this.restorePerson(id);
     this.emit('change');
   }
 
@@ -286,13 +289,16 @@ class Node extends EventEmitter {
 
   // ---- rooms -------------------------------------------------------------------------
 
+  // One of the two removed the other, so neither can write, call or send files to the other.
+  _apart(id) { return !!(this.state.removed[id] || this.state.removedBy[id]); }
+
   canAccess(room, id) {
     if (room === EVERYONE) return true;
     if (typeof room !== 'string') return false;
     if (room.startsWith('d-')) {
       const [, a, b] = room.split('-');
       return isId(a) && isId(b) && a < b && room === `d-${a}-${b}` && (id === a || id === b)
-        && !this.state.removed[a] && !this.state.removed[b]; // a person removed here cannot write, call or send files
+        && !this._apart(a) && !this._apart(b);
     }
     const g = Object.hasOwn(this.state.groups, room) ? this.state.groups[room] : null;
     return !!g && !g.deleted && membersOf(g).includes(id);
@@ -370,20 +376,40 @@ class Node extends EventEmitter {
     this.emit('change');
   }
 
-  // Off the list and unable to write or call, until restored. They are not told, and both
-  // still see each other in groups and in Everyone.
+  // Each leaves the other's list and neither can write or call, until the one who removed the
+  // other restores them. Both still see each other in groups and in Everyone.
   removePerson(id) {
     if (!isId(id) || id === this.me.id || !this.state.people[id]) throw new Error('This person is not in your list.');
     this._forget(dmRoom(this.me.id, id));
     this.state.removed[id] = 1;
+    this.wanted.delete(this.state.people[id].ip);
     this.store.save();
+    this._tellApart(id);
     this.emit('change');
   }
 
   restorePerson(id) {
     delete this.state.removed[id];
     this.store.save();
-    if (this.links.has(id)) this._offerRoom(id, dmRoom(this.me.id, id));
+    this._tellApart(id); // first, or they would refuse the offer
+    this._offerRoom(id, dmRoom(this.me.id, id));
+    this.emit('change');
+  }
+
+  _tellApart(id) { this.to(id, { t: 'apart', on: !!this.state.removed[id] }); }
+
+  _setApart(id, on) {
+    if (on === !!this.state.removedBy[id]) return;
+    const room = dmRoom(this.me.id, id);
+    if (on) {
+      this.state.removedBy[id] = 1;
+      this.store.markRead(room); // nothing unread may be left in a conversation that cannot be opened
+      this.late.delete(room);
+    } else {
+      delete this.state.removedBy[id];
+      this._offerRoom(id, room);
+    }
+    this.store.save();
     this.emit('change');
   }
 
@@ -561,6 +587,7 @@ class Node extends EventEmitter {
       case 'old': return this._receive(id, f.m, false);
       case 'got': return this._delivered(id, f.id);
       case 'group': return this._group(id, f.g);
+      case 'apart': return this._setApart(id, f.on === true);
       case 'have': {
         if (!Array.isArray(f.ids) || !this.canAccess(f.room, id) || !this.canAccess(f.room, this.me.id)) return;
         const theirs = new Set(f.ids);
@@ -783,12 +810,18 @@ class Node extends EventEmitter {
     this.emit('change');
   }
 
+  // Returns the names of removed people this brought back at once. Only a device that answers at
+  // the address now counts: one that is away may have lost it to someone else.
   async addAddress(ip) {
+    const back = [...this.links.keys()].filter((id) => this.state.removed[id] && this.state.people[id]?.ip === ip);
+    back.forEach((id) => this.restorePerson(id));
+    if (!back.length) this.wanted.add(ip);
     this.state.settings.addresses = [...new Set([...(this.state.settings.addresses || []), ip])];
     this.store.save();
     this.dials.clear();
     this.discovery?.greet(ip);
     for (const port of this.tcpPorts.slice(0, 2)) this.dial(ip, port);
+    return back.map((id) => this.state.people[id].name);
   }
 
   markRead(room) { return this.store.markRead(room); }
@@ -797,10 +830,10 @@ class Node extends EventEmitter {
     const now = Date.now();
     const people = Object.entries(this.state.people).map(([id, p]) => {
       const h = this.heard.get(id);
-      return { id, ...p, removed: !!this.state.removed[id], status: this.links.has(id) ? 'online' : h && now - h.since > 15000 ? 'blocked' : 'offline', room: dmRoom(this.me.id, id) };
+      return { id, ...p, removed: !!this.state.removed[id], removedBy: !!this.state.removedBy[id], status: this.links.has(id) ? 'online' : h && now - h.since > 15000 ? 'blocked' : 'offline', room: dmRoom(this.me.id, id) };
     });
     for (const [id, h] of this.heard) {
-      if (!this.state.people[id] && !this.state.removed[id] && now - h.since > 15000) people.push({ id, name: h.ip, host: '', ip: h.ip, status: 'blocked', room: dmRoom(this.me.id, id) });
+      if (!this.state.people[id] && !this._apart(id) && now - h.since > 15000) people.push({ id, name: h.ip, host: '', ip: h.ip, status: 'blocked', room: dmRoom(this.me.id, id) });
     }
     const rooms = {};
     for (const room of [EVERYONE, ...this.store.byRoom.keys(), ...Object.keys(this.state.groups)]) {

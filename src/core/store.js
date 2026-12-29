@@ -16,7 +16,7 @@ class Store {
     this.byRoom = new Map();
     this.gone = new Map(); // id -> { room, ts }
     this.deletions = new Map(); // `${id} ${author}` -> true, from messages of kind "delete"
-    this.state = { name: '', people: {}, groups: {}, files: {}, settings: {}, leaves: {}, removed: {}, since: Date.now() };
+    this.state = { name: '', people: {}, groups: {}, files: {}, settings: {}, leaves: {}, removed: {}, removedBy: {}, since: Date.now() };
     if (fs.existsSync(this.stateFile)) {
       try {
         Object.assign(this.state, JSON.parse(fs.readFileSync(this.stateFile, 'utf8')));

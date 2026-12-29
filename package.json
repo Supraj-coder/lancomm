@@ -1,7 +1,7 @@
 {
   "name": "lancomm",
   "productName": "LANComm",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Office chat, files and voice calls over the local network, with no server",
   "main": "src/main.js",
   "private": true,

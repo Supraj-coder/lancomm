@@ -157,15 +157,16 @@ const audio = (a) => a.run(`let out = []; for (const p of Calls.mine?.peers.valu
   assert.equal(await a.run(`return view.people.filter((p) => p.name === 'Bilal').length`), 1, 'one Bilal after the restart');
   await until('and read after the restart', sees(b2, 'See this when you are back'));
   await goTo(a, 'Chitra');
+  await goTo(c, 'Asha');
   await a.run(`$('removeBtn').click()`); await sleep(200); await a.shot('remove-person.png');
   await a.run(`$('confirmYes').click()`);
   await until('Asha removes Chitra from the list, though Chitra is online', () => a.run(`return ![...document.querySelectorAll('#rooms .name')].some((x) => x.textContent === 'Chitra') && room === 'everyone'`));
-  await goTo(c, 'Asha'); await say(c, 'Can you see this'); await c.run('await Calls.join(room)'); await sleep(800);
-  assert.ok(await a.run(`return !Calls.ringing && !(await lan.page(view.people.find((p) => p.name === 'Chitra').room)).length`), 'no message and no ring');
-  await c.run('Calls.leave()');
+  const lists = (x, name) => () => x.run(`return [...document.querySelectorAll('#rooms .name')].some((e) => e.textContent.startsWith('${name}'))`);
+  await until('and Asha goes from the list Chitra sees', async () => !(await lists(c, 'Asha')()));
   await a.run(`$('settingsBtn').click()`); await sleep(300); await a.shot('removed-people.png');
   await a.run(`$('removed').querySelector('button').click()`);
-  await until('and restores them', () => a.run(`return [...document.querySelectorAll('#rooms .name')].some((x) => x.textContent === 'Chitra')`));
+  await until('and restores them', lists(a, 'Chitra'));
+  await until('so Chitra sees Asha again', lists(c, 'Asha'));
   await a.run(`$('settings').close()`);
   await a.run(`$('settingsBtn').click()`); await sleep(300); await a.shot('settings.png');
 

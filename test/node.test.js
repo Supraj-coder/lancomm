@@ -258,26 +258,77 @@ test('a deleted chat stays deleted here and is kept by the other person', async 
   assert.equal(a.view().people.length, 0, 'someone away leaves the list');
 });
 
-test('a removed person cannot reach you until restored, and stays in shared rooms', async (t) => {
+test('removing someone parts both until the one who did it restores them; shared rooms stay', async (t) => {
   const [a, b] = await Promise.all(['A', 'B'].map((n) => person(t, n)));
   await link(a, b);
   const room = dmRoom(a.me.id, b.me.id);
   b.sendText(room, 'one');
-  await until(() => texts(a, room).length === 1);
+  a.sendText(room, 'unread');
+  await until(() => texts(a, room).length === 2 && texts(b, room).length === 2);
   a.news.length = 0;
   a.removePerson(b.me.id);
+  await until(() => b.view().people[0].removedBy);
+  assert.equal(b.view().rooms[room].unread, 0);
+  assert.equal(a.view().people[0].removed, true);
   const calls = [];
-  a.on('signal', (from, d) => calls.push(d));
-  b.sendText(room, 'two');
-  b.toRoom(room, { t: 'call', d: { room, k: 'in' } });
+  for (const n of [a, b]) n.on('signal', (from, d) => calls.push(d));
+  for (const [n, to] of [[a, b], [b, a]]) {
+    assert.throws(() => n.sendText(room, 'x'));
+    n.to(to.me.id, { t: 'call', d: { room, k: 'in' } });
+  }
+  b.restorePerson(a.me.id); // not theirs to undo
   b.sendText('everyone', 'hi all');
   await until(() => texts(a, 'everyone').length === 1);
-  assert.deepEqual([texts(a, room), calls, a.news], [[], [], [['hi all', 1]]]);
-  assert.throws(() => a.sendText(room, 'x'));
-  assert.equal(a.view().people[0].removed, true);
+  a.sendText('everyone', 'hello');
+  await until(() => texts(b, 'everyone').length === 2);
+  assert.deepEqual([calls, a.news, b.view().people[0].removedBy], [[], [['hi all', 1]], true]);
   a.restorePerson(b.me.id);
+  await until(() => !b.view().people[0].removedBy);
+  b.sendText(room, 'two');
   await until(() => texts(a, room).includes('two'));
-  assert.deepEqual(texts(a, room), ['two']);
+  assert.deepEqual([texts(a, room), texts(b, room)], [['two'], ['one', 'unread', 'two']]);
+});
+
+test('someone away learns of being removed and restored when next here', async (t) => {
+  const [a, b] = await Promise.all(['A', 'B'].map((n) => person(t, n)));
+  await link(a, b);
+  const cut = async () => {
+    a.links.get(b.me.id).socket.destroy();
+    await until(() => !a.links.size && !b.links.size);
+  };
+  await cut();
+  a.removePerson(b.me.id);
+  await link(a, b);
+  await until(() => b.view().people[0].removedBy);
+  await cut();
+  a.restorePerson(b.me.id);
+  await link(a, b);
+  await until(() => !b.view().people[0].removedBy);
+  a.sendText(dmRoom(a.me.id, b.me.id), 'back');
+  await until(() => texts(b, dmRoom(a.me.id, b.me.id)).length === 1);
+});
+
+test('adding the address of someone removed restores them, now or when they answer there', async (t) => {
+  const [a, b] = await Promise.all(['A', 'B'].map((n) => person(t, n)));
+  await link(a, b);
+  a.removePerson(b.me.id);
+  await until(() => b.view().people[0].removedBy);
+  await b.addAddress('127.0.0.1');
+  assert.equal(b.view().people[0].removedBy, true, 'the one removed cannot undo it');
+  assert.deepEqual(await a.addAddress('127.0.0.1'), ['B']);
+  await until(() => !b.view().people[0].removedBy);
+  a.removePerson(b.me.id);
+  a.links.get(b.me.id).socket.destroy();
+  await until(() => !a.links.size && !b.links.size);
+  assert.deepEqual(await a.addAddress('127.0.0.1'), []);
+  assert.equal(a.view().people[0].removed, true);
+  await link(a, b);
+  await until(() => !a.view().people[0].removed && !b.view().people[0].removedBy);
+  a.removePerson(b.me.id);
+  a.links.get(b.me.id).socket.destroy();
+  await until(() => !a.links.size && !b.links.size);
+  await link(a, b);
+  assert.equal(a.view().people[0].removed, true, 'an address added earlier does not undo a later removal');
 });
 
 test('a message taken back goes everywhere, and only its author can do it', async (t) => {
