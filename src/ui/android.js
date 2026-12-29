@@ -13,7 +13,7 @@ if (!window.lan) {
     if (r.error) w?.reject(new Error(r.error)); else w?.resolve(r.value);
   };
   window.shellEvent = (args) => listener(...args);
-  const names = ['view', 'page', 'sendText', 'logCall', 'saveGroup', 'deleteGroup', 'leaveGroup', 'removeRoom', 'deleteMessage', 'quit', 'download', 'open', 'reveal', 'markRead', 'setName', 'addAddress',
+  const names = ['view', 'page', 'sendText', 'logCall', 'saveGroup', 'deleteGroup', 'leaveGroup', 'removeRoom', 'deleteMessage', 'removePerson', 'restorePerson', 'quit', 'download', 'open', 'reveal', 'markRead', 'setName', 'addAddress',
     'signal', 'settings', 'setAutostart', 'pickFiles', 'attention', 'microphone', 'badge', 'inCall', 'loud'];
   window.lan = Object.fromEntries(names.map((x) => [x, call(x)]));
   const sendBase64 = call('sendBase64');

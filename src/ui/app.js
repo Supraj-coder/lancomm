@@ -53,17 +53,18 @@ function drawSidebar() {
   const latest = (id) => view.rooms[id]?.last?.at || 0;
   const rank = { online: 0, blocked: 1, offline: 2 };
   const same = new Map();
-  for (const p of view.people) same.set(p.name.toLowerCase(), (same.get(p.name.toLowerCase()) || 0) + 1);
-  const list = view.people.filter((p) => match(p.name, p.host, p.ip))
+  const shown = view.people.filter((p) => !p.removed);
+  for (const p of shown) same.set(p.name.toLowerCase(), (same.get(p.name.toLowerCase()) || 0) + 1);
+  const list = shown.filter((p) => match(p.name, p.host, p.ip))
     .sort((a, b) => rank[a.status] - rank[b.status] || latest(b.room) - latest(a.room) || a.name.localeCompare(b.name));
-  const online = view.people.filter((p) => p.status === 'online').length;
+  const online = shown.filter((p) => p.status === 'online').length;
   $('versions').hidden = !view.newer && !view.tooNew && !view.older;
   $('versions').textContent = view.newer || view.tooNew ? `A newer LANComm is in use here${view.newer ? ` (${view.newer}; this is ${view.version})` : ''}. Install it to keep up with everyone.`
     : view.older ? `${view.older === 1 ? '1 device here has' : `${view.older} devices here have`} an older LANComm that this version cannot talk to. Ask them to install ${view.version}.` : '';
   const nav = $('rooms');
   const top = nav.scrollTop;
   nav.replaceChildren(
-    match('everyone') ? roomButton('everyone', 'Everyone', `${online + 1} online`, '') : '',
+    match('everyone') ? roomButton('everyone', 'Everyone', `${view.people.filter((p) => p.status === 'online').length + 1} online`, '') : '',
     el('h2', {}, 'Groups', el('button', { type: 'button', className: 'link', textContent: 'New group', onclick: () => editGroup(null) })),
     ...view.groups.filter((g) => match(g.name)).sort((a, b) => latest(b.id) - latest(a.id)).map((g) => roomButton(g.id, g.name, g.active ? people(g.members.length) : 'You were removed', '', !g.active)),
     el('h2', {}, `People (${online} online)`),
@@ -88,9 +89,9 @@ function drawHead() {
   $('editGroup').hidden = !g?.mine;
   const active = !g || g.active;
   $('composer').hidden = !active;
-  const remove = g?.mine ? 'Delete group' : g?.active ? 'Leave' : g ? 'Remove' : 'Delete chat';
+  const remove = g?.mine ? 'Delete group' : g?.active ? 'Leave' : g || p ? 'Remove' : 'Clear';
   $('removeBtn').textContent = remove;
-  $('removeBtn').hidden = !g && !rows.length && !(p && p.status === 'offline');
+  $('removeBtn').hidden = !g && !p && !rows.length;
   const here = Calls.mine?.room === room;
   const others = Calls.inRoom(room).length;
   $('callBtn').hidden = here || !active;
@@ -228,6 +229,7 @@ async function seen() {
 async function refresh() {
   const had = view && group(room);
   view = await lan.view();
+  if (dmPerson(room)?.removed) Calls.closed(room);
   if (had && !group(room)) {
     // Deleted by its owner, or left.
     Calls.closed(room);
@@ -260,31 +262,37 @@ $('log').onscroll = async () => {
 
 // ---- deleting ----
 
-function confirmed(title, text, yes) {
+function confirmed(title, text, yes, other = '') {
+  $('confirmOther').hidden = !other;
+  $('confirmOther').textContent = other;
   $('confirmTitle').textContent = title;
   $('confirmText').textContent = text;
   $('confirmYes').textContent = yes;
   $('confirm').returnValue = 'no';
   $('confirm').showModal();
-  return new Promise((r) => { $('confirm').onclose = () => r($('confirm').returnValue === 'yes'); });
+  return new Promise((r) => { $('confirm').onclose = () => r({ yes: 'yes', other: 'other' }[$('confirm').returnValue] || ''); });
 }
 
 $('removeBtn').onclick = async () => {
   const id = room;
   const g = group(id);
+  const p = dmPerson(id);
   const name = roomName(id);
   const [title, text, yes, act] = g?.mine
     ? [`Delete ${name}?`, 'The group and its messages are removed for every member. Files people already received stay in their Downloads.', 'Delete group', lan.deleteGroup]
     : g?.active ? [`Leave ${name}?`, 'The group and its messages are removed from this device. The others are told you left.', 'Leave', lan.leaveGroup]
       : g ? [`Remove ${name}?`, 'It is removed from this device.', 'Remove', lan.removeRoom]
-        : [id === 'everyone' ? 'Delete the messages to everyone?' : `Delete your chat with ${name}?`, 'It is removed from this device only.', 'Delete chat', lan.removeRoom];
-  if (!await confirmed(title, text, yes)) return;
+        : p ? [`Remove ${name}?`, `Remove person takes ${name} off your list and stops their messages and calls to you, until you restore them in Settings. Delete chat only clears this conversation. Both are on this device only.`, 'Remove person', () => lan.removePerson(p.id)]
+          : ['Clear the messages to everyone?', 'They are removed from this device only.', 'Clear', lan.removeRoom];
+  const answer = await confirmed(title, text, yes, p ? 'Delete chat' : '');
+  if (!answer) return;
   refresh.mine = true;
   try {
     if (Calls.mine?.room === id && g) Calls.leave();
-    await act(id);
+    if (answer === 'yes' && p) Calls.closed(id);
+    await (answer === 'other' ? lan.removeRoom : act)(id);
     await refresh();
-    if (!g) { await openRoom(dmPerson(id) || id === 'everyone' ? id : 'everyone'); }
+    if (!g) { await openRoom((dmPerson(id) && !dmPerson(id).removed) || id === 'everyone' ? id : 'everyone'); }
     showList();
   } catch (e) { toast(e.message); } finally { refresh.mine = false; }
 };
@@ -365,7 +373,7 @@ function editGroup(g) {
   editing = g;
   $('groupTitle').textContent = g ? 'Edit group' : 'New group';
   $('groupName').value = g?.name || '';
-  const list = view.people.filter((p) => p.status !== 'blocked' || g?.members.includes(p.id)).sort((a, b) => a.name.localeCompare(b.name));
+  const list = view.people.filter((p) => (p.status !== 'blocked' && !p.removed) || g?.members.includes(p.id)).sort((a, b) => a.name.localeCompare(b.name));
   $('groupPeople').replaceChildren(...(list.length ? list.map((p) => el('label', { className: 'check' },
     el('input', { type: 'checkbox', value: p.id, checked: !!g?.members.includes(p.id) }), `${p.name}${p.host ? `, ${p.host}` : ''}`))
     : [el('p', { textContent: 'Nobody else has been seen on this network yet.' })]));
@@ -390,6 +398,13 @@ $('settingsBtn').onclick = async () => {
   $('setName').value = view.me.name;
   $('autostart').checked = s.autostart;
   $('about').textContent = `This device's address: ${s.addresses.join(' or ') || 'not on a network'}. ${s.downloads ? `Received files are kept in ${s.downloads}.` : ''} Version ${s.version}.`;
+  const drawRemoved = () => {
+    const gone = view.people.filter((p) => p.removed);
+    $('removedBox').hidden = !gone.length;
+    $('removed').replaceChildren(...gone.map((p) => el('div', { className: 'line' }, `${p.name}${p.host ? `, ${p.host}` : ''}`,
+      el('button', { type: 'button', textContent: 'Restore', onclick: async () => { await attempt(lan.restorePerson(p.id)); await refresh(); drawRemoved(); } }))));
+  };
+  drawRemoved();
   const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
   for (const [box, kind, key] of [['mic', 'audioinput', 'mic'], ['speaker', 'audiooutput', 'speaker']]) {
     const found = devices.filter((d) => d.kind === kind && d.deviceId && d.deviceId !== 'default');

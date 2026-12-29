@@ -149,6 +149,17 @@ const audio = (a) => a.run(`let out = []; for (const p of Calls.mine?.peers.valu
   await goTo(b2, 'Asha');
   assert.equal(await a.run(`return view.people.filter((p) => p.name === 'Bilal').length`), 1, 'one Bilal after the restart');
   await until('and read after the restart', sees(b2, 'See this when you are back'));
+  await goTo(a, 'Chitra');
+  await a.run(`$('removeBtn').click()`); await sleep(200); await a.shot('remove-person.png');
+  await a.run(`$('confirmYes').click()`);
+  await until('Asha removes Chitra from the list, though Chitra is online', () => a.run(`return ![...document.querySelectorAll('#rooms .name')].some((x) => x.textContent === 'Chitra') && room === 'everyone'`));
+  await goTo(c, 'Asha'); await say(c, 'Can you see this'); await c.run('await Calls.join(room)'); await sleep(800);
+  assert.ok(await a.run(`return !Calls.ringing && !(await lan.page(view.people.find((p) => p.name === 'Chitra').room)).length`), 'no message and no ring');
+  await c.run('Calls.leave()');
+  await a.run(`$('settingsBtn').click()`); await sleep(300); await a.shot('removed-people.png');
+  await a.run(`$('removed').querySelector('button').click()`);
+  await until('and restores them', () => a.run(`return [...document.querySelectorAll('#rooms .name')].some((x) => x.textContent === 'Chitra')`));
+  await a.run(`$('settings').close()`);
   await a.run(`$('settingsBtn').click()`); await sleep(300); await a.shot('settings.png');
 
   for (const x of [a, b, c, b2]) assert.deepEqual(x.errors, [], `${x.name} logged errors`);

@@ -5,7 +5,7 @@ const call = (name) => async (...args) => {
   if (r.error) throw new Error(r.error);
   return r.value;
 };
-const names = ['view', 'page', 'sendText', 'sendBytes', 'logCall', 'saveGroup', 'deleteGroup', 'leaveGroup', 'removeRoom', 'deleteMessage', 'quit', 'download', 'open', 'reveal', 'markRead', 'setName',
+const names = ['view', 'page', 'sendText', 'sendBytes', 'logCall', 'saveGroup', 'deleteGroup', 'leaveGroup', 'removeRoom', 'deleteMessage', 'removePerson', 'restorePerson', 'quit', 'download', 'open', 'reveal', 'markRead', 'setName',
   'addAddress', 'signal', 'settings', 'setAutostart', 'pickFiles', 'attention', 'microphone', 'badge', 'inCall'];
 const api = Object.fromEntries(names.map((n) => [n, call(n)]));
 const sendPaths = call('sendPaths');

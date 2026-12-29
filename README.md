@@ -31,7 +31,8 @@ This computer's firewall must let others reach that address. Installing the Ubun
   conversation). So a message waits on the sender's device, and group or Everyone posts also spread through
   whoever is online. New group members see that history too.
 - **Deleting**: a group's owner deletes it for every member, and any member can leave; both are signed and passed on
-  by whoever is online, so they reach people who were away. A chat is deleted on one device only. A message can be
+  by whoever is online, so they reach people who were away. A chat is deleted on one device only. Removing a person hides
+  them on one device and refuses their direct messages, files and calls until they are restored in Settings. A message can be
   taken back by its author everywhere.
 - **Versions**: devices whose `PROTOCOL` number differs do not connect, and the app says so. 1.0 used 1; 1.1 uses 2.
 - **Files** go straight from a holder to the receiver, resume, and are checked by SHA-256. Up to 25 MB they

@@ -56,6 +56,7 @@
     <p>Ask them for the address shown in their settings and add it here.</p>
     <div class="line"><input id="addIp" placeholder="192.168.1.20" aria-label="Address"><button type="button" id="addIpBtn">Add</button></div>
   </fieldset>
+  <fieldset id="removedBox" hidden><legend>Removed people</legend><div id="removed"></div></fieldset>
   <p id="about"></p>
   <footer><button type="button" id="quit">Quit LANComm</button><button class="primary">Done</button></footer>
 </form></dialog>
@@ -63,7 +64,7 @@
 <dialog id="confirm"><form method="dialog">
   <h2 id="confirmTitle"></h2>
   <p id="confirmText"></p>
-  <footer><button value="no">Cancel</button><button id="confirmYes" class="danger" value="yes"></button></footer>
+  <footer><button value="no">Cancel</button><button id="confirmOther" class="danger" value="other" hidden></button><button id="confirmYes" class="danger" value="yes"></button></footer>
 </form></dialog>
 
 <dialog id="group"><form>

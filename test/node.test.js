@@ -257,6 +257,28 @@ test('a deleted chat stays deleted here and is kept by the other person', async 
   assert.equal(a.view().people.length, 0, 'someone away leaves the list');
 });
 
+test('a removed person cannot reach you until restored, and stays in shared rooms', async (t) => {
+  const [a, b] = await Promise.all(['A', 'B'].map((n) => person(t, n)));
+  await link(a, b);
+  const room = dmRoom(a.me.id, b.me.id);
+  b.sendText(room, 'one');
+  await until(() => texts(a, room).length === 1);
+  a.news.length = 0;
+  a.removePerson(b.me.id);
+  const calls = [];
+  a.on('signal', (from, d) => calls.push(d));
+  b.sendText(room, 'two');
+  b.toRoom(room, { t: 'call', d: { room, k: 'in' } });
+  b.sendText('everyone', 'hi all');
+  await until(() => texts(a, 'everyone').length === 1);
+  assert.deepEqual([texts(a, room), calls, a.news], [[], [], [['hi all', 1]]]);
+  assert.throws(() => a.sendText(room, 'x'));
+  assert.equal(a.view().people[0].removed, true);
+  a.restorePerson(b.me.id);
+  await until(() => texts(a, room).includes('two'));
+  assert.deepEqual(texts(a, room), ['two']);
+});
+
 test('a message taken back goes everywhere, and only its author can do it', async (t) => {
   const [a, b, c] = await Promise.all(['A', 'B', 'C'].map((n) => person(t, n)));
   await link(a, b);

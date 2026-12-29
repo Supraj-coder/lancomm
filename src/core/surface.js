@@ -18,6 +18,8 @@ const actions = (node) => ({
   deleteGroup: (id) => node.deleteGroup(id),
   leaveGroup: (id) => node.leaveGroup(id),
   removeRoom: (room) => node.removeRoom(room),
+  removePerson: (id) => node.removePerson(id),
+  restorePerson: (id) => node.restorePerson(id),
   deleteMessage: (id) => node.deleteMessage(id),
   download: (id) => node.download(id),
   markRead: (room) => node.markRead(room),

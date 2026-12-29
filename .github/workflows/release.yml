@@ -14,7 +14,7 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: v
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
@@ -27,14 +27,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with: { node-version: 24, cache: npm }
       - run: npm ci
-      - run: sudo apt-get update -q && sudo apt-get install -yq nsis
+      - run: sudo apt-get install -yq nsis || (sudo apt-get update -q && sudo apt-get install -yq nsis)
       - run: build/tools.sh
       - run: npm run build
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: desktop, path: dist/, compression-level: 0 }
 
   android:
@@ -45,10 +45,10 @@ jobs:
       SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
       SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with: { node-version: 24, cache: npm }
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with: { distribution: temurin, java-version: 21 }
       - run: npm ci
       - run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0" "ndk;26.1.10909125" > /dev/null
@@ -61,7 +61,7 @@ jobs:
             printf %s "$SIGNING_PASSWORD" > ~/.config/lancomm-signing/password
           fi
       - run: build/android.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: android, path: dist/, compression-level: 0 }
 
   windows:
@@ -69,10 +69,10 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with: { node-version: 24 }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { name: desktop, path: dist }
       - name: Install it
         shell: pwsh
@@ -94,10 +94,10 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with: { node-version: 24 }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { name: desktop, path: dist }
       - run: unzip -q dist/*Mac-Apple-silicon.zip -d app && codesign --verify --deep --strict app/LANComm.app
       - run: node test/e2e.js "$PWD/app/LANComm.app/Contents/MacOS/LANComm"
@@ -107,13 +107,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with: { node-version: 24 }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { name: desktop, path: dist }
-      - run: sudo apt-get update -q && sudo apt-get install -yq ./dist/*Ubuntu.deb
-      - run: node test/e2e.js /opt/LANComm/lancomm
+      - run: sudo apt-get install -yq ./dist/*Ubuntu.deb || (sudo apt-get update -q && sudo apt-get install -yq ./dist/*Ubuntu.deb)
+      - run: xvfb-run -a node test/e2e.js /opt/LANComm/lancomm
 
   publish:
     needs: [version, android, windows, mac, ubuntu]
@@ -121,7 +121,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { path: dist, merge-multiple: true }
       - env:
           GH_TOKEN: ${{ github.token }}

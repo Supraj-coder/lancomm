@@ -291,7 +291,8 @@ class Node extends EventEmitter {
     if (typeof room !== 'string') return false;
     if (room.startsWith('d-')) {
       const [, a, b] = room.split('-');
-      return isId(a) && isId(b) && a < b && room === `d-${a}-${b}` && (id === a || id === b);
+      return isId(a) && isId(b) && a < b && room === `d-${a}-${b}` && (id === a || id === b)
+        && !this.state.removed[a] && !this.state.removed[b]; // a person removed here cannot write, call or send files
     }
     const g = Object.hasOwn(this.state.groups, room) ? this.state.groups[room] : null;
     return !!g && !g.deleted && membersOf(g).includes(id);
@@ -366,6 +367,23 @@ class Node extends EventEmitter {
     // Someone who is away also leaves the list, until they are seen again.
     if (other && !this.links.has(other)) delete this.state.people[other];
     this.store.save();
+    this.emit('change');
+  }
+
+  // Off the list and unable to write or call, until restored. They are not told, and both
+  // still see each other in groups and in Everyone.
+  removePerson(id) {
+    if (!isId(id) || id === this.me.id || !this.state.people[id]) throw new Error('This person is not in your list.');
+    this._forget(dmRoom(this.me.id, id));
+    this.state.removed[id] = 1;
+    this.store.save();
+    this.emit('change');
+  }
+
+  restorePerson(id) {
+    delete this.state.removed[id];
+    this.store.save();
+    if (this.links.has(id)) this._offerRoom(id, dmRoom(this.me.id, id));
     this.emit('change');
   }
 
@@ -774,10 +792,10 @@ class Node extends EventEmitter {
     const now = Date.now();
     const people = Object.entries(this.state.people).map(([id, p]) => {
       const h = this.heard.get(id);
-      return { id, ...p, status: this.links.has(id) ? 'online' : h && now - h.since > 15000 ? 'blocked' : 'offline', room: dmRoom(this.me.id, id) };
+      return { id, ...p, removed: !!this.state.removed[id], status: this.links.has(id) ? 'online' : h && now - h.since > 15000 ? 'blocked' : 'offline', room: dmRoom(this.me.id, id) };
     });
     for (const [id, h] of this.heard) {
-      if (!this.state.people[id] && now - h.since > 15000) people.push({ id, name: h.ip, host: '', ip: h.ip, status: 'blocked', room: dmRoom(this.me.id, id) });
+      if (!this.state.people[id] && !this.state.removed[id] && now - h.since > 15000) people.push({ id, name: h.ip, host: '', ip: h.ip, status: 'blocked', room: dmRoom(this.me.id, id) });
     }
     const rooms = {};
     for (const room of [EVERYONE, ...this.store.byRoom.keys(), ...Object.keys(this.state.groups)]) {

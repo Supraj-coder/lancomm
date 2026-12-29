@@ -99,3 +99,5 @@ dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 
   #ring { left: 12px; right: 12px; top: 12px; }
   dialog { width: calc(100vw - 24px); }
 }
+#removed .line { justify-content: space-between; align-items: center; margin-top: 6px; }
+#confirm footer { flex-wrap: wrap; }
