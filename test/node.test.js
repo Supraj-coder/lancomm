@@ -623,6 +623,25 @@ test('a download never fills the disk', async (t) => {
   await until(() => b.state.files[m.id]);
 });
 
+test('a burst of messages is a few notices, and none for what was read', async (t) => {
+  const [a, b] = await Promise.all(['A', 'B'].map((n) => person(t, n)));
+  await link(a, b);
+  const room = dmRoom(a.me.id, b.me.id);
+  for (let i = 0; i < 50; i++) a.sendText(room, `m${i}`);
+  await until(() => texts(b, room).length === 50);
+  assert.deepEqual(b.news, [['m0', 1]]);
+  await until(() => b.news.length === 2);
+  assert.deepEqual(b.news[1], ['m49', 49]);
+  a.sendText(room, 'x'); a.sendText(room, 'y');
+  await until(() => texts(b, room).length === 52);
+  b.markRead(room);
+  await until(() => !b.late.size);
+  assert.equal(b.news.length, 2);
+  a.sendText(room, 'z');
+  await until(() => b.news.length === 3);
+  assert.deepEqual(b.news[2], ['z', 1]);
+});
+
 test('stopping closes connections that are still being made', async (t) => {
   const [a, b] = await Promise.all(['A', 'B'].map((n) => person(t, n)));
   for (let i = 0; i < 5; i++) a._connect('127.0.0.1', b.port).on('error', () => {});

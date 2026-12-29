@@ -102,13 +102,17 @@ async function start() {
 
 function send(...args) { if (win && !win.isDestroyed()) win.webContents.send('lan', ...args); }
 
+const notices = new Map(); // room -> its last notice, which a newer one replaces
 function notify(m, count) {
   if (win.isFocused()) return;
+  if (process.env.LANCOMM_HOME && !process.env.E2E_DISPLAY) return; // a test on someone's own computer
   // A call that is ringing right now has its own notice.
   if (m.kind === 'call' && Date.now() - m.ts < 60000) return;
   const { title, body } = surface.notice(node, m, count);
   const n = new Notification({ title, body, icon: ICON });
   n.on('click', () => { show(); send('goto', m.room); });
+  notices.get(m.room)?.close();
+  notices.set(m.room, n);
   n.show();
   if (process.platform !== 'darwin') win.flashFrame(true);
 }

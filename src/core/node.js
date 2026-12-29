@@ -82,7 +82,7 @@ class Node extends EventEmitter {
     this.queue = [];
     this.gives = new Map(); // token -> resolve(socket), for files the other side must send to us
     this.others = new Map(); // id -> { older, last } for devices whose version cannot talk to this one
-    this.late = new Map(); // room -> { count, m } for messages that waited for us, told of together
+    this.late = new Map(); // room -> { count, m, timer }: what came since its last notice
   }
 
   async start(anew = false) {
@@ -125,7 +125,7 @@ class Node extends EventEmitter {
 
   stop() {
     this.stopped = true;
-    clearTimeout(this.lateTimer);
+    for (const l of this.late.values()) clearTimeout(l.timer);
     (this.timers || []).forEach(clearInterval);
     if (this.discovery) this.discovery.stop();
     for (const socket of this.sockets) socket.destroy(); // also those still being made, and files on their way
@@ -435,6 +435,7 @@ class Node extends EventEmitter {
     if (on) {
       this.state.removedBy[id] = 1;
       this.store.markRead(room, false); // nothing unread may be left in a conversation that cannot be opened
+      clearTimeout(this.late.get(room)?.timer);
       this.late.delete(room);
     } else {
       delete this.state.removedBy[id];
@@ -604,18 +605,29 @@ class Node extends EventEmitter {
     }
     this.emit('message', row);
     if (this.store.hidden(row)) return;
-    if (fresh && live) this.emit('news', m, 1);
-    else if (fresh) this._tellLate(m);
+    if (fresh) this._tell(m, live);
     if (m.file && m.file.size <= AUTO_DOWNLOAD && now - m.ts < AUTO_DOWNLOAD_AGE) this.download(m.id);
   }
 
-  _tellLate(m) {
-    this.late.set(m.room, { count: (this.late.get(m.room)?.count || 0) + 1, m });
-    clearTimeout(this.lateTimer);
-    this.lateTimer = setTimeout(() => {
-      for (const { m: last, count } of this.late.values()) this.emit('news', last, count);
-      this.late.clear();
-    }, 1200);
+  // One notice at once, then one for all that follows while more keeps coming, so that a busy
+  // conversation is not a notice a message. What waited for us is told of together from the start.
+  _tell(m, live) {
+    const old = this.late.get(m.room);
+    if (old) return void Object.assign(old, { count: old.count + 1, m });
+    if (live) this.emit('news', m, 1);
+    const next = { count: live ? 0 : 1, m };
+    this.late.set(m.room, next);
+    const later = () => {
+      next.timer = setTimeout(() => {
+        const count = Math.min(next.count, this.store.unread(m.room)); // some may have been read since
+        if (this.late.get(m.room) !== next) return;
+        if (!count) return void this.late.delete(m.room);
+        next.count = 0;
+        this.emit('news', next.m, count);
+        later();
+      }, 1500);
+    };
+    later();
   }
 
   // Each side says what it holds and is sent what it lacks. This is also how a message

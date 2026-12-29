@@ -47,7 +47,7 @@ function notice(node, m, count = 1) {
   return {
     room: m.room,
     title: m.room.startsWith('d-') ? who : `${who} in ${group ? group.name : 'Everyone'}`,
-    body: count > 1 ? `${count} messages while you were away` : m.kind === 'call' ? 'Started a call' : m.kind === 'file' ? `Sent ${m.file.name}` : m.text.slice(0, 200),
+    body: count > 1 ? `${count} new messages` : m.kind === 'call' ? 'Started a call' : m.kind === 'file' ? `Sent ${m.file.name}` : m.text.slice(0, 200),
   };
 }
 
