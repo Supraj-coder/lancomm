@@ -3,6 +3,9 @@
 Chat, files and voice calls between the computers and phones on one office network. There is no
 server: every copy of the app finds the others and connects to them directly.
 
+**[Download the latest version](https://github.com/Supraj-coder/lancomm/releases/latest)**: choose the `.apk` for Android, `.exe` for
+Windows, `.deb` for Ubuntu or the `.zip` for your Mac.
+
 ## Give it to the office
 
 ```bash
