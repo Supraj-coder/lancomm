@@ -118,7 +118,9 @@ jobs:
       - uses: actions/download-artifact@v8
         with: { name: desktop-linux, path: dist }
       - run: sudo apt-get install -yq ./dist/*Ubuntu.deb || (sudo apt-get update -q && sudo apt-get install -yq ./dist/*Ubuntu.deb)
-      - run: xvfb-run -a node test/e2e.js /opt/LANComm/lancomm
+      - name: Run it
+        run: xvfb-run -a node test/e2e.js /opt/LANComm/lancomm
+        env: { E2E_DISPLAY: 1 }
 
   publish:
     needs: [version, android, windows, mac, ubuntu]

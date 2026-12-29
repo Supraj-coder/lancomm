@@ -13,6 +13,8 @@ const shots = process.env.SHOTS;
 const packaged = process.argv[2];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const apps = [];
+let finished = false;
+process.on('exit', () => { if (!finished) { console.error('FAILED: the test ended before its end'); process.exitCode = 1; } });
 
 async function until(label, fn, ms = 20000) {
   const end = Date.now() + ms;
@@ -28,10 +30,11 @@ async function open(name, port, env = {}) {
   const home = path.join(base, name);
   fs.mkdirSync(home, { recursive: true });
   const bin = packaged || path.join(root, 'node_modules/electron/dist', { win32: 'electron.exe', darwin: 'Electron.app/Contents/MacOS/Electron' }[process.platform] || 'electron');
-  const args = [...(packaged ? [] : [root]), `--remote-debugging-port=${port}`, ...(process.platform === 'linux' ? ['--ozone-platform=headless'] : []), '--disable-gpu', '--no-sandbox',
+  const args = [...(packaged ? [] : [root]), `--remote-debugging-port=${port}`, ...(process.platform === 'linux' && !process.env.E2E_DISPLAY ? ['--ozone-platform=headless'] : []), '--disable-gpu', '--no-sandbox',
     '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'];
   const proc = spawn(bin, args, { env: { ...process.env, LANCOMM_HOME: home, LANCOMM_PORT: '48800', ...env }, stdio: ['ignore', 'ignore', fs.openSync(path.join(base, `${name}.log`), 'a')] });
   const app = { name, proc, home };
+  proc.on('exit', (code, signal) => { if (!app.expected) console.error(`${name}'s app ended by itself: ${code ?? signal}`); });
   apps.push(app);
   let page;
   for (let i = 0; i < 300 && !page; i++) {
@@ -117,6 +120,8 @@ const audio = (a) => a.run(`let out = []; for (const p of Calls.mine?.peers.valu
   for (const x of [a, b, c]) await until(`${x.name} hears both others`, async () => (await audio(x)).filter((v) => v.state === 'connected' && v.energy > 0.0001).length === 2);
   await say(c, 'Joining from my desk'); await until('chat works during the call', sees(a, 'Joining from my desk'));
   await a.shot('group-call.png');
+  await a.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] }); await sleep(200); await a.shot('dark.png');
+  await a.cdp('Emulation.setEmulatedMedia', { features: [] });
   await a.run(`Calls.leave()`);
   await until('the call carries on after its starter leaves', async () => (await audio(b)).filter((v) => v.state === 'connected').length === 1 && !(await a.run('return !!Calls.mine')));
   await b.run(`Calls.leave()`); await c.run(`Calls.leave()`);
@@ -139,6 +144,7 @@ const audio = (a) => a.run(`let out = []; for (const p of Calls.mine?.peers.valu
   await goTo(b, 'Asha');
 
   const gone = new Promise((r) => b.proc.once('exit', r));
+  b.expected = true;
   b.proc.kill();
   await gone;
   await goTo(a, 'Bilal');
@@ -166,7 +172,8 @@ const audio = (a) => a.run(`let out = []; for (const p of Calls.mine?.peers.valu
   for (const x of [a, b, c, b2]) assert.deepEqual(x.errors, [], `${x.name} logged errors`);
   console.log('ALL PASSED');
 })().catch((e) => { console.error('FAILED', e.message); process.exitCode = 1; for (const x of apps) if (x.errors?.length) console.error(x.name, x.errors); }).finally(async () => {
-  for (const x of apps) x.proc.kill();
+  finished = true;
+  for (const x of apps) { x.expected = true; x.proc.kill(); }
   await sleep(800);
   if (!process.exitCode) fs.rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); else console.error('logs in', base);
   process.exit();

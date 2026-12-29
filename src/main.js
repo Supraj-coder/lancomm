@@ -87,7 +87,8 @@ async function start() {
   node.on('news', notify);
   Object.assign(actions, { ...surface.actions(node), ...actions });
 
-  try {
+  // A test copy gets no icon beside the real one, where its Quit could be pressed.
+  if (!process.env.LANCOMM_HOME) try {
     tray = new Tray(nativeImage.createFromPath(ICON).resize({ width: process.platform === 'darwin' ? 18 : 22 }));
     tray.setToolTip('LANComm');
     tray.setContextMenu(Menu.buildFromTemplate([{ label: 'Open LANComm', click: show }, { label: 'Quit', click: () => app.quit() }]));

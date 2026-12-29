@@ -759,8 +759,12 @@ class Node extends EventEmitter {
     for (let i = 0; ; i++) {
       const dest = path.join(this.downloads, i ? `${name} (${i})${ext}` : name + ext);
       try {
-        // COPYFILE_EXCL never overwrites, and works when downloads is another disk.
-        await fs.promises.copyFile(part, dest, fs.constants.COPYFILE_EXCL);
+        // Neither overwrites. A link takes no more space, so a file needs its own size free, not
+        // twice that; the copy is for when downloads is another disk or cannot link.
+        await fs.promises.link(part, dest).catch((e) => {
+          if (e.code === 'EEXIST') throw e;
+          return fs.promises.copyFile(part, dest, fs.constants.COPYFILE_EXCL);
+        });
       } catch (e) {
         if (e.code === 'EEXIST') continue;
         throw e;

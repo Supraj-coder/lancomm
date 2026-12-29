@@ -387,3 +387,20 @@ test('file names cannot leave the folder; subnets are worked out', () => {
   assert.equal(subnet({ address: '10.1.2.3', netmask: '255.0.0.0' }).hosts.length, 253);
 });
 });
+
+// Needs 5 GB free in TMPDIR: BIG=1 npm test
+test('a file over 4 GB arrives whole', { skip: !process.env.BIG, timeout: 300000 }, async (t) => {
+  const [a, b] = await Promise.all(['A', 'B'].map((n) => person(t, n)));
+  await link(a, b);
+  const size = 5 * 1024 ** 3 + 7;
+  const file = path.join(a.dir, 'big.bin');
+  fs.writeFileSync(file, 'start');
+  fs.truncateSync(file, size);
+  fs.appendFileSync(file, 'end');
+  const room = dmRoom(a.me.id, b.me.id);
+  const { m: { id } } = await a.sendFile(room, file);
+  await until(() => b.store.has(id));
+  b.download(id);
+  await until(() => b.state.files[id], 200000);
+  assert.equal(fs.statSync(b.state.files[id]).size, size + 3);
+});

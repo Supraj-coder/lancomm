@@ -27,3 +27,4 @@ jobs:
       - run: npm test
       # Linux machines here have no screen, so they get a virtual one.
       - run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} node test/e2e.js
+        env: { E2E_DISPLAY: 1 }
