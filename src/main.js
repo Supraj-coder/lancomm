@@ -18,8 +18,9 @@ app.commandLine.appendSwitch('disable-features', 'WebRtcHideLocalIpsWithMdns');
 const PAGE = pathToFileURL(path.join(__dirname, 'ui', 'index.html')).href;
 const ICON = path.join(__dirname, 'ui', 'icon.png');
 const IMAGE = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
-// Double-clicking a received file must never run it.
-const RUNS = /\.(exe|msi|msix|bat|cmd|com|scr|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|lnk|url|reg|jar|cpl|dll|sh|bash|run|desktop|appimage|deb|rpm|app|command|pkg|dmg|scpt|workflow|terminal|py|pl|rb|iso|img|docm|xlsm|pptm|inf|appref-ms|application|gadget|msc|chm|library-ms|search-ms|settingcontent-ms|webloc|inetloc|fileloc)$/i;
+// Opening a received file must never run it, so only kinds that are just looked at are opened
+// from here. For any other, its folder is shown.
+const OPENS = /\.(png|jpe?g|gif|webp|bmp|tiff?|heic|avif|pdf|txt|md|csv|log|json|docx|xlsx|pptx|odt|ods|odp|rtf|mp3|wav|m4a|aac|ogg|opus|flac|mp4|m4v|mov|mkv|avi|webm|zip|7z|rar)$/i;
 
 let win, tray, node, quitting = false;
 protocol.registerSchemesAsPrivileged([{ scheme: 'lanfile', privileges: { standard: true, secure: true } }]);
@@ -123,7 +124,7 @@ const actions = {
   open: async (id) => {
     const file = node.state.files[id];
     if (!file || !fs.existsSync(file)) throw new Error('This file is no longer on this computer.');
-    if (RUNS.test(file) || !path.extname(file)) return shell.showItemInFolder(file);
+    if (!OPENS.test(file)) return shell.showItemInFolder(file);
     const problem = await shell.openPath(file);
     if (problem) shell.showItemInFolder(file);
   },

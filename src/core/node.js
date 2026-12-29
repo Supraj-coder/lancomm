@@ -19,6 +19,7 @@ const LINK_DEAD_MS = 20000;
 const RESYNC_MS = 10 * 60000;
 const AUTO_DOWNLOAD = 25 * 1024 * 1024;
 const AUTO_DOWNLOAD_AGE = 7 * 864e5;
+const SPARE_DISK = 50 * 1024 * 1024;
 const MAX_TEXT = 20000;
 const MAX_SKEW = 60000;
 const PARALLEL_DOWNLOADS = 3;
@@ -27,6 +28,13 @@ const KINDS = ['text', 'file', 'call', 'delete'];
 
 const isId = (s) => typeof s === 'string' && /^[0-9a-f]{32}$/.test(s);
 const isMessageId = (s) => typeof s === 'string' && /^[0-9a-f-]{36}$/.test(s);
+// An id is worked out from its writer, so nobody can give another person's message id to their
+// own text. The 8 marks such an id; those of 1.1.0 were random and carry a 4.
+const messageId = (from, nonce) => {
+  const h = crypto.createHash('sha256').update(`${from} ${nonce}`).digest('hex');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-8${h.slice(12, 15)}-${h.slice(15, 19)}-${h.slice(19, 31)}`;
+};
+const numbers = (o) => Object.fromEntries(Object.entries(o && typeof o === 'object' ? o : {}).filter(([k, v]) => isId(k) && Number.isFinite(v)).slice(0, 2500));
 const cleanName = (s) => String(s || '').replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, '').trim().slice(0, 40);
 const dmRoom = (a, b) => `d-${[a, b].sort().join('-')}`;
 const messageText = (m) => JSON.stringify(['lancomm-message-1', m.id, m.room, m.from, m.name, m.ts, m.kind, m.text,
@@ -41,7 +49,7 @@ const isNewer = (a, b) => { const [x, y] = [a, b].map((v) => String(v).split('.'
 function safeFileName(name) {
   let s = path.basename(String(name).replace(/\\/g, '/')).replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff<>:"/\\|?*]/g, '_').replace(/^\.+/, '').replace(/[. ]+$/, '');
   if (/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(s)) s = `_${s}`;
-  const ext = path.extname(s).slice(0, 20);
+  const ext = path.extname(s).slice(0, 20).replace(/[. ]+$/, '');
   return (s.slice(0, s.length - path.extname(s).length).slice(0, 120) + ext) || 'file';
 }
 
@@ -64,6 +72,9 @@ class Node extends EventEmitter {
     this.boot = crypto.randomUUID();
     this.links = new Map(); // peer id -> { socket, boot, initiator, seen }
     this.dials = new Map(); // address -> { busy, next, wait }
+    this.dead = new Set(); // files that could not be had, not to be tried again unless asked for
+    this.asked = new Set(); // files someone here pressed Download on
+    this.retry = new Map(); // message id -> { at, wait } after a download was cut off
     this.wanted = new Set(); // addresses just added by hand: someone removed who answers there is restored
     this.heard = new Map(); // peer id -> { since, last } for peers heard but not linked
     this.transfers = new Map(); // message id -> { got, size, state }
@@ -76,6 +87,7 @@ class Node extends EventEmitter {
   async start(anew = false) {
     this.me = await loadIdentity(this.dir, this.device, anew);
     this.store = new Store(this.dir);
+    this.store.onproblem = (text) => this.emit('problem', text);
     this.state = this.store.state;
     fs.mkdirSync(path.join(this.dir, 'files'), { recursive: true });
     this.server = tls.createServer({
@@ -255,6 +267,7 @@ class Node extends EventEmitter {
       for (const g of Object.values(this.state.groups)) if (g.members.includes(id) || g.former.includes(id)) this._tellGroup(id, g);
       this._tellApart(id); // they may have been away when it changed
       this._offerHistory(id);
+      this.retry.clear();
       this._resumeFiles(id);
       this.emit('online', id);
       this._pump();
@@ -280,6 +293,7 @@ class Node extends EventEmitter {
     }
     for (const [id, o] of this.others) if (now - o.last > 60000) { this.others.delete(id); changed = true; }
     if (changed || this.heard.size || this.others.size) this.emit('change');
+    this._pump();
   }
 
   to(id, frame) {
@@ -322,6 +336,10 @@ class Node extends EventEmitter {
       id, rev: old ? old.rev + 1 : 1, name, members, names: members.map((m) => (m === this.me.id ? this.state.name : this.state.people[m]?.name || '')),
       former: old ? [...new Set([...old.former, ...old.members])].filter((m) => !members.includes(m)) : [],
       deleted: !!deleted, key: this.me.pub,
+      // since: when each was added. gone: the version that last left each out, which tells
+      // someone who has left whether being listed is news or their leaving is not yet known.
+      since: Object.fromEntries(members.map((m) => [m, old?.members.includes(m) ? old.since?.[m] : Date.now()]).filter(([, t]) => t)),
+      gone: { ...old?.gone, ...Object.fromEntries((old?.members || []).filter((m) => !members.includes(m)).map((m) => [m, old.rev + 1])) },
     };
     g.sig = this.me.sign(groupText(g));
     g.joined = old?.joined || Date.now();
@@ -371,7 +389,9 @@ class Node extends EventEmitter {
     this._forget(room);
     const other = room.startsWith('d-') ? room.split('-').slice(1).find((x) => x !== this.me.id) : null;
     // Someone who is away also leaves the list, until they are seen again.
-    if (other && !this.links.has(other)) delete this.state.people[other];
+    // Not from groups we share, whose members are shown by name.
+    const shared = Object.values(this.state.groups).some((x) => !x.deleted && !x.hidden && x.members.includes(other));
+    if (other && !this.links.has(other) && !shared) delete this.state.people[other];
     this.store.save();
     this.emit('change');
   }
@@ -419,12 +439,20 @@ class Node extends EventEmitter {
     this.store.save();
   }
 
+  async _free() {
+    const d = await fs.promises.statfs(this.dir).catch(() => null);
+    return d ? d.bavail * d.bsize : Infinity;
+  }
+
+  _part(id) { return path.join(this.dir, 'files', `${id}.part`); }
+
   // Stops offering a file. A copy the app made for itself goes; anything in a person's folders stays.
   _dropFile(id) {
     const file = this.state.files[id];
     delete this.state.files[id];
     this.queue = this.queue.filter((x) => x !== id);
     if (this.transfers.get(id)?.state === 'waiting') this.transfers.delete(id);
+    if (!this.transfers.has(id) && isMessageId(id)) fs.rm(this._part(id), { force: true }, () => {});
     if (file && path.resolve(file).startsWith(path.resolve(this.dir) + path.sep) && !Object.values(this.state.files).includes(file)
       && !path.resolve(file).startsWith(path.resolve(this.downloads) + path.sep)) fs.rm(file, { force: true }, () => {});
   }
@@ -438,11 +466,20 @@ class Node extends EventEmitter {
     if (!old && !g.members.includes(this.me.id)) return;
     let changed = false;
     if ((!old || g.rev > old.rev) && verify(owner, g.key, groupText(g), g.sig)) {
-      const mine = g.members.includes(this.me.id);
+      const [since, gone] = [numbers(g.since), numbers(g.gone)];
+      const left = Object.fromEntries(Object.entries(old?.left || {}).filter(([, l]) => l.rev >= g.rev));
+      const leave = old?.left?.[this.me.id];
+      if (leave && leave.rev < g.rev && g.members.includes(this.me.id) && !(gone[this.me.id] > leave.rev)) {
+        // The owner changed the group before hearing that I had left: say it again for this version.
+        left[this.me.id] = { rev: g.rev, key: this.me.pub, sig: this.me.sign(leaveText(g.id, g.rev)) };
+      }
+      const mine = g.members.includes(this.me.id) && !left[this.me.id];
+      const stayed = old?.members.includes(this.me.id) && !leave;
       this.state.groups[g.id] = {
         id: g.id, rev: g.rev, name: g.name, members: g.members, names: g.names, former: g.former, deleted: !!g.deleted, key: g.key, sig: g.sig,
-        joined: old?.members.includes(this.me.id) ? old.joined : Date.now(), hidden: !mine,
-        left: Object.fromEntries(Object.entries(old?.left || {}).filter(([, l]) => l.rev >= g.rev)),
+        since, gone, left, hidden: !mine,
+        // What was written after I was added is news, though the group itself only reached me now.
+        joined: stayed ? old.joined : Math.min(Date.now(), since[this.me.id] || (g.rev === 1 ? 0 : Date.now())),
       };
       g.members.forEach((id, i) => {
         if (id !== this.me.id && !this.state.people[id]) this.state.people[id] = { name: cleanName(g.names[i]) || 'Someone', host: '', platform: '', ip: '', port: 0, seen: 0 };
@@ -479,7 +516,8 @@ class Node extends EventEmitter {
 
   _post(room, kind, text, file) {
     if (!this.canAccess(room, this.me.id)) throw new Error('You are not in this conversation.');
-    const m = { id: crypto.randomUUID(), room, from: this.me.id, name: this.state.name, ts: Date.now(), kind, text, key: this.me.pub };
+    const n = crypto.randomBytes(16).toString('hex');
+    const m = { id: messageId(this.me.id, n), n, room, from: this.me.id, name: this.state.name, ts: Date.now(), kind, text, key: this.me.pub };
     if (file) m.file = file;
     m.sig = this.me.sign(messageText(m));
     return m;
@@ -528,6 +566,7 @@ class Node extends EventEmitter {
 
   _valid(m, via) {
     if (!m || !isMessageId(m.id) || !isId(m.from) || !KINDS.includes(m.kind)) return false;
+    if (m.id[14] === '8' && (typeof m.n !== 'string' || m.id !== messageId(m.from, m.n))) return false;
     if (typeof m.text !== 'string' || m.text.length > MAX_TEXT || typeof m.name !== 'string' || !Number.isFinite(m.ts)) return false;
     if (!this.canAccess(m.room, this.me.id) || !this.canAccess(m.room, via)) return false;
     if (!this.canAccess(m.room, m.from) && !this.state.groups[m.room]?.former.includes(m.from)) return false;
@@ -543,9 +582,9 @@ class Node extends EventEmitter {
     // A computer with a wrong clock must not throw the conversation out of order.
     const at = live && Math.abs(now - m.ts) > MAX_SKEW ? now : Math.min(m.ts, now);
     // History handed to a newcomer is not news; a message that waited for us is.
-    const fresh = m.from !== this.me.id && m.kind !== 'delete' && (live || m.ts > Math.max(this.state.since, this.state.groups[m.room]?.joined || 0));
+    const fresh = m.from !== this.me.id && m.kind !== 'delete' && (live || (m.ts > this.state.since && m.ts >= (this.state.groups[m.room]?.joined || 0)));
     const row = this.store.add(m, at, fresh);
-    if (m.kind === 'delete') this._dropFile(m.text);
+    if (m.kind === 'delete' && this.store.byId.get(m.text)?.m.from === m.from) this._dropFile(m.text);
     // The writer too, when it came through someone else.
     for (const id of new Set([via, m.from])) this.to(id, { t: 'got', id: m.id });
     if (!this.state.people[m.from] && m.from !== this.me.id) {
@@ -602,7 +641,7 @@ class Node extends EventEmitter {
         if (this.canAccess(f.d?.room, id) && this.canAccess(f.d.room, this.me.id)) this.emit('signal', id, f.d);
         return;
       case 'fetch': return this._giveFile(id, f);
-      case 'nofile': return this.gives.get(f.token)?.from === id && this.gives.get(f.token).reject(new Error('not there'));
+      case 'nofile': return this.gives.get(f.token)?.from === id && this.gives.get(f.token).reject(Object.assign(new Error('not there'), { final: f.gone === true }));
     }
   }
 
@@ -634,7 +673,7 @@ class Node extends EventEmitter {
   async _giveFile(id, { id: messageId, offset, token }) {
     const f = await this._openFor(id, messageId, offset);
     const p = this.state.people[id];
-    if (!f || !p) { f?.stream.destroy(); return this.to(id, { t: 'nofile', token }); }
+    if (!f || !p) { f?.stream.destroy(); return this.to(id, { t: 'nofile', token, gone: !f }); }
     const socket = this._connect(p.ip, p.port);
     socket.on('error', () => { f.stream.destroy(); this.to(id, { t: 'nofile', token }); });
     socket.once('secureConnect', async () => {
@@ -686,13 +725,14 @@ class Node extends EventEmitter {
     for (const [room, list] of this.store.byRoom) {
       if (!this.canAccess(room, id)) continue;
       for (const { m } of list) {
-        if (m.file && m.from !== this.me.id && m.file.size <= AUTO_DOWNLOAD && Date.now() - m.ts < AUTO_DOWNLOAD_AGE && !this.state.files[m.id]) this.download(m.id);
+        if (m.file && m.from !== this.me.id && m.file.size <= AUTO_DOWNLOAD && Date.now() - m.ts < AUTO_DOWNLOAD_AGE && !this.state.files[m.id] && !this.dead.has(m.id)) this.download(m.id);
       }
     }
   }
 
-  download(messageId) {
+  download(messageId, asked = false) {
     const row = this.store.byId.get(messageId);
+    if (asked) { this.asked.add(messageId); this.dead.delete(messageId); this.retry.delete(messageId); }
     if (!row?.m.file || this.store.hidden(row) || this.transfers.has(messageId)) return;
     if (this.fileState(messageId).state === 'here') return;
     this.transfers.set(messageId, { state: 'waiting', got: 0 });
@@ -708,7 +748,7 @@ class Node extends EventEmitter {
       const m = this.store.byId.get(messageId)?.m;
       if (!m) { this.queue.splice(this.queue.indexOf(messageId), 1); continue; }
       const holders = this._online(m.room).sort((a, b) => (b === m.from) - (a === m.from));
-      if (!holders.length) continue;
+      if (!holders.length || this.retry.get(messageId)?.at > Date.now()) continue;
       this.queue.splice(this.queue.indexOf(messageId), 1);
       this._download(m, holders);
     }
@@ -718,8 +758,9 @@ class Node extends EventEmitter {
     const t = this.transfers.get(m.id);
     t.state = 'loading';
     this.emit('file', m.id);
-    const part = path.join(this.dir, 'files', `${m.id}.part`);
+    const part = this._part(m.id);
     let done = null;
+    let gone = false; // the sender no longer has it, or not as it was
     for (const id of holders) {
       try {
         await this._pull(id, m, part, t);
@@ -727,6 +768,7 @@ class Node extends EventEmitter {
         break;
       } catch (e) {
         if (e.code === 'ENOSPC') { t.error = 'disk'; break; }
+        if (e.final && id === m.from) gone = true;
       }
     }
     this.transfers.delete(m.id);
@@ -734,15 +776,23 @@ class Node extends EventEmitter {
       // The conversation went while this was on its way; the file itself is safely in Downloads.
     } else if (done) {
       this.state.files[m.id] = done;
+      this.retry.delete(m.id);
       this.store.save();
+    } else if (!this.store.byId.has(m.id) || this.stopped) {
+      if (!this.stopped) fs.rm(part, { force: true }, () => {});
     } else if (t.error === 'disk') {
+      this.dead.add(m.id);
       this.emit('problem', `Not enough disk space for ${m.file.name}.`);
-    } else if (!holders.includes(m.from) && !this.stopped) {
-      // Nobody here has it yet; try again when the sender is back.
+    } else if (!gone) {
+      // Cut off, or nobody here has it yet. What came stays, and it goes on from there: after a
+      // moment, each time a longer one, or as soon as somebody arrives.
+      const wait = Math.min((this.retry.get(m.id)?.wait || 2500) * 2, 300000);
+      this.retry.set(m.id, { at: Date.now() + wait, wait });
       this.transfers.set(m.id, { state: 'waiting', got: 0 });
       this.queue.push(m.id);
     } else {
-      this.emit('failed', m.id);
+      this.dead.add(m.id);
+      if (this.asked.has(m.id)) this.emit('failed', m.id);
     }
     this.emit('file', m.id);
     // The queue may now hold a file nobody online has: it waits for the next arrival.
@@ -761,7 +811,9 @@ class Node extends EventEmitter {
     const start = offset <= m.file.size ? offset : 0;
     if (start === m.file.size && start > 0) return;
     const { socket, size } = await this._askFor(id, m.id, start);
-    if (size !== m.file.size) { socket.destroy(); throw new Error('size differs'); }
+    if (size !== m.file.size) { socket.destroy(); throw Object.assign(new Error('size differs'), { final: true }); }
+    // A full disk would stop the app itself from keeping messages, so some is always left.
+    if (await this._free() < size - start + SPARE_DISK) { socket.destroy(); throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }); }
     socket.setTimeout(30000, () => socket.destroy(new Error('stalled')));
     t.got = start;
     let told = 0;
@@ -773,14 +825,17 @@ class Node extends EventEmitter {
         cb(null, chunk);
       },
     });
-    await pipeline(socket, count, fs.createWriteStream(part, { flags: start ? 'a' : 'w', mode: 0o600 }));
+    await pipeline(socket, count, fs.createWriteStream(part, { flags: start ? 'a' : 'w', mode: 0o600 })).catch(async (e) => {
+      if (e.code === 'ENOSPC') await fs.promises.rm(part, { force: true });
+      throw e;
+    });
     if (t.got !== size) throw new Error('cut short');
   }
 
   async _keep(m, part) {
     if (await sha256(part) !== m.file.sha256) {
       await fs.promises.rm(part);
-      throw new Error('contents differ');
+      throw Object.assign(new Error('contents differ'), { final: true });
     }
     await fs.promises.mkdir(this.downloads, { recursive: true });
     const { name, ext } = path.parse(safeFileName(m.file.name));

@@ -21,7 +21,7 @@ const actions = (node) => ({
   removePerson: (id) => node.removePerson(id),
   restorePerson: (id) => node.restorePerson(id),
   deleteMessage: (id) => node.deleteMessage(id),
-  download: (id) => node.download(id),
+  download: (id) => node.download(id, true),
   markRead: (room) => node.markRead(room),
   setName: (name) => node.setName(name),
   addAddress: (ip) => {

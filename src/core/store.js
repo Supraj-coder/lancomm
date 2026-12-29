@@ -149,11 +149,22 @@ class Store {
 
   save() {
     if (this.timer || this.closed) return;
-    this.timer = setTimeout(() => this.flush(), 300);
+    this.timer = setTimeout(() => {
+      try {
+        this.flush();
+        this.failing = false;
+      } catch (e) {
+        // A full disk, most likely. Try again later, and say so once.
+        if (!this.failing) this.onproblem?.(`LANComm could not save to this device's disk: ${e.code === 'ENOSPC' ? 'it is full' : e.message}.`);
+        this.failing = true;
+        this.timer = setTimeout(() => { this.timer = null; this.save(); }, 15000);
+      }
+    }, 300);
   }
 
   close() {
-    this.flush();
+    try { this.flush(); } catch (e) { console.error('not saved', e.message); }
+    clearTimeout(this.timer);
     this.closed = true;
   }
 

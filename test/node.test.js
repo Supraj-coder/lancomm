@@ -112,10 +112,8 @@ test('an interrupted download carries on, and wrong contents are refused', async
   assert.ok(fs.readFileSync(b.state.files[m.id]).equals(bytes));
 
   const { m: m2 } = await a.sendBytes('everyone', 'y.bin', Buffer.from('aaaa')).then((r) => { fs.writeFileSync(a.state.files[r.m.id], 'bbbb'); return r; });
-  let failed = false;
-  b.on('failed', () => { failed = true; });
-  await until(() => failed || b.fileState(m2.id).state === 'here');
-  if (!failed) assert.equal(fs.readFileSync(b.state.files[m2.id], 'utf8'), 'aaaa');
+  await until(() => b.dead.has(m2.id) || b.fileState(m2.id).state === 'here');
+  if (!b.dead.has(m2.id)) assert.equal(fs.readFileSync(b.state.files[m2.id], 'utf8'), 'aaaa');
 });
 
 test('groups: members only, and a removed member gets nothing more', async (t) => {
@@ -472,6 +470,167 @@ test('what 1.1.0 kept is read as it was meant', async (t) => {
   assert.deepEqual([...again.store.byId.get(row.m.id).got], [b.me.id]);
   assert.equal(again.store.byId.get(all.m.id).got.size, 0);
   assert.equal(again.view().people[0].removed, false);
+});
+
+test('taking back a message that is not yours touches nobody\'s file', async (t) => {
+  const [a, b, c] = await Promise.all(['A', 'B', 'C'].map((n) => person(t, n)));
+  await link(a, b); await link(a, c); await link(b, c);
+  const { m } = await a.sendBytes('everyone', 'shot.png', Buffer.from('picture'));
+  await until(() => b.state.files[m.id]);
+  c._publish(c._post('everyone', 'delete', m.id));
+  c.sendText('everyone', 'after');
+  await until(() => texts(a, 'everyone').includes('after') && texts(b, 'everyone').includes('after'));
+  await new Promise((r) => setTimeout(r, 50));
+  assert.ok(fs.existsSync(a.state.files[m.id]) && fs.existsSync(b.state.files[m.id]));
+  a.deleteMessage(m.id);
+  await until(() => !a.state.files[m.id] && !b.state.files[m.id]);
+});
+
+test('nobody can put their text under the id of someone else\'s message', async (t) => {
+  const [a, b, c] = await Promise.all(['A', 'B', 'C'].map((n) => person(t, n)));
+  await link(a, b);
+  const { m } = a.sendText('everyone', 'true');
+  await until(() => b.store.has(m.id));
+  await link(b, c);
+  await until(() => c.store.has(m.id));
+  const d = await person(t, 'D');
+  await link(b, d);
+  await until(() => d.store.has(m.id));
+  const e = await person(t, 'E');
+  await link(b, e);
+  const forged = { ...b._post('everyone', 'text', 'false'), id: m.id, n: m.n };
+  forged.sig = b.me.sign(JSON.stringify(['lancomm-message-1', forged.id, forged.room, forged.from, forged.name, forged.ts, forged.kind, forged.text, null]));
+  assert.equal(e._valid(forged, b.me.id), false);
+  delete forged.n;
+  assert.equal(e._valid(forged, b.me.id), false);
+  assert.equal(e._valid(m, b.me.id), true);
+});
+
+test('messages in a group made while someone was away are news to them', async (t) => {
+  const [a, b, c] = await Promise.all(['A', 'B', 'C'].map((n) => person(t, n)));
+  await link(a, b); await link(a, c);
+  await unlink(a, b);
+  const g = a.saveGroup({ name: 'New', members: [b.me.id] });
+  const row = a.sendText(g, 'one');
+  await link(a, b);
+  await until(() => texts(b, g).length === 1);
+  assert.equal(b.view().rooms[g].unread, 1);
+  b.markRead(g);
+  await until(() => row.read.size === 1);
+  // Added later, while away: what came before is history, what came after is news.
+  await unlink(a, c);
+  await new Promise((r) => setTimeout(r, 5));
+  a.saveGroup({ id: g, name: 'New', members: [b.me.id, c.me.id] });
+  await new Promise((r) => setTimeout(r, 5));
+  a.sendText(g, 'two');
+  await link(a, c);
+  await until(() => texts(c, g).length === 2);
+  assert.equal(c.view().rooms[g].unread, 1);
+});
+
+test('someone who left stays out though the owner changed the group unaware, and can be added again', async (t) => {
+  const [a, b, c] = await Promise.all(['A', 'B', 'C'].map((n) => person(t, n)));
+  await link(a, b); await link(a, c);
+  const g = a.saveGroup({ name: 'Team', members: [b.me.id, c.me.id] });
+  await until(() => b.view().groups.length && c.view().groups.length);
+  await unlink(a, b);
+  b.leaveGroup(g);
+  a.saveGroup({ id: g, name: 'Renamed', members: [b.me.id, c.me.id] });
+  await until(() => c.view().groups[0].name === 'Renamed');
+  await link(b, c);
+  await until(() => c.view().groups[0].members.length === 2);
+  assert.equal(b.view().groups.length, 0);
+  await link(a, b);
+  await until(() => a.view().groups[0].members.length === 2);
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(b.view().groups.length, 0);
+  // Added back while away, so that only the last version is seen.
+  await unlink(a, b); await unlink(b, c);
+  a.saveGroup({ id: g, name: 'Again', members: [b.me.id, c.me.id] });
+  await link(a, b);
+  await until(() => b.view().groups.length === 1);
+  await new Promise((r) => setTimeout(r, 100));
+  assert.deepEqual([a, b].map((n) => n.view().groups[0].members.length), [3, 3]);
+});
+
+test('deleting the chat with someone away keeps them in the groups', async (t) => {
+  const [a, b] = await Promise.all(['A', 'B'].map((n) => person(t, n)));
+  await link(a, b);
+  a.saveGroup({ name: 'Team', members: [b.me.id] });
+  await unlink(a, b);
+  a.removeRoom(dmRoom(a.me.id, b.me.id));
+  assert.equal(a.view().people[0]?.name, 'B');
+});
+
+test('a download that is cut off goes on by itself from where it was', async (t) => {
+  const [a, b] = await Promise.all(['A', 'B'].map((n) => person(t, n)));
+  await link(a, b);
+  const file = path.join(a.dir, 'big.bin');
+  const bytes = crypto.randomBytes(30 * 1024 * 1024);
+  fs.writeFileSync(file, bytes);
+  const { m } = await a.sendFile(dmRoom(a.me.id, b.me.id), file);
+  await until(() => b.store.has(m.id));
+  const failed = [];
+  b.on('failed', (id) => failed.push(id));
+  const offsets = [];
+  const open = a._openFor;
+  a._openFor = async function (id, x, offset) {
+    offsets.push(offset);
+    const f = await open.call(this, id, x, offset);
+    if (offsets.length === 1) { let n = 0; f.stream.on('data', (d) => { n += d.length; if (n > 8e6) f.stream.destroy(new Error('cut')); }); }
+    return f;
+  };
+  b.download(m.id, true);
+  await until(() => b.fileState(m.id).state === 'waiting' && offsets.length === 1 && b.retry.size, 20000);
+  await unlink(a, b);
+  await link(a, b);
+  await until(() => b.fileState(m.id).state === 'here', 20000);
+  assert.ok(offsets.at(-1) > 0, 'not from the start');
+  assert.deepEqual(failed, []);
+  assert.ok(fs.readFileSync(b.state.files[m.id]).equals(bytes));
+});
+
+test('a file its sender no longer has is tried once, and said only to who asked for it', async (t) => {
+  const [a, b, c] = await Promise.all(['A', 'B', 'C'].map((n) => person(t, n)));
+  await link(a, c);
+  const file = path.join(a.dir, 'gone.txt');
+  fs.writeFileSync(file, 'x');
+  const { m } = await a.sendFile('everyone', file);
+  fs.rmSync(file);
+  const failed = [];
+  b.on('failed', (id) => failed.push(id));
+  await link(a, b);
+  await until(() => b.dead.has(m.id));
+  await link(b, c);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.deepEqual(failed, []);
+  b.download(m.id, true);
+  await until(() => failed.length === 1);
+});
+
+test('a download never fills the disk', async (t) => {
+  const [a, b] = await Promise.all(['A', 'B'].map((n) => person(t, n)));
+  await link(a, b);
+  const said = [];
+  b.on('problem', (x) => said.push(x));
+  b._free = async () => 1e6;
+  const { m } = await a.sendBytes('everyone', 'a.bin', Buffer.alloc(1000));
+  await until(() => said.length === 1);
+  assert.match(said[0], /Not enough disk space for a\.bin/);
+  b._free = async () => 1e12;
+  b.download(m.id, true);
+  await until(() => b.state.files[m.id]);
+});
+
+test('a disk that cannot be written to is reported once and does not stop the app', async (t) => {
+  const a = await person(t, 'A');
+  const said = [];
+  a.on('problem', (x) => said.push(x));
+  const flush = a.store.flush;
+  a.store.flush = () => { throw Object.assign(new Error('full'), { code: 'ENOSPC' }); };
+  a.store.save();
+  await until(() => said.length === 1);
+  a.store.flush = flush;
 });
 
 test('a chat closed by a removal is not reported as read', async (t) => {

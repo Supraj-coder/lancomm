@@ -30,11 +30,14 @@ const ready = node.start().then(() => {
     if (m.kind !== 'call' || Date.now() - m.ts > 60000) tell({ notify: surface.notice(node, m, count) });
   });
   const ringing = new Map(); // room -> the sessions already rung for
+  let last = null; // the call whose notice is up
   node.on('signal', (from, d) => {
     if (d.k === 'in' && d.ring && ringing.get(d.room) !== d.session) {
       ringing.set(d.room, d.session);
+      last = { room: d.room, from };
       tell({ ring: { room: d.room, who: node.state.people[from]?.name || 'Someone' } });
-    } else if (d.k === 'out') {
+    } else if (d.k === 'out' && last?.room === d.room && last.from === from) {
+      last = null;
       tell({ ringEnd: d.room });
     }
   });

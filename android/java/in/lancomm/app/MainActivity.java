@@ -252,7 +252,7 @@ public class MainActivity extends Activity {
         for (Uri u : uris) {
           String name = "file";
           try (Cursor c = getContentResolver().query(u, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) { if (c != null && c.moveToFirst() && c.getString(0) != null) name = c.getString(0); }
-          File dir = new File(getFilesDir(), "sent/" + System.nanoTime());
+          File dir = new File(getFilesDir(), "data/files/sent-" + System.nanoTime());
           if (!dir.mkdirs()) throw new IOException("This file could not be copied.");
           File f = new File(dir, name.replaceAll("[/\\x00]", "_"));
           try (InputStream in = getContentResolver().openInputStream(u); OutputStream o = new FileOutputStream(f)) { Core.copy(in, o); }

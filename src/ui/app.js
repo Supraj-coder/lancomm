@@ -238,8 +238,9 @@ function redrawRow(id) {
   if (near) bottom();
 }
 
-async function openRoom(id) {
-  document.body.classList.remove('list');
+// With keepList a phone goes on showing the list, so nothing in the room counts as read.
+async function openRoom(id, keepList = false) {
+  if (!keepList) document.body.classList.remove('list');
   drafts[room] = $('text').value;
   room = id;
   $('text').value = drafts[id] || '';
@@ -273,27 +274,19 @@ async function seen() {
 }
 
 async function refresh() {
-  const had = view && group(room);
+  const before = view;
   view = await lan.view();
-  if (apart(dmPerson(room)) && !refresh.mine) {
+  // The room may have changed while waiting, so only the one open now is judged.
+  const lost = room.startsWith('g-') && !group(room);
+  if (lost || (apart(dmPerson(room)) && !refresh.mine)) {
+    const name = before?.groups.find((g) => g.id === room)?.name || 'The group';
     Calls.closed(room);
-    const list = inList();
-    toast('That conversation is no longer available.');
-    await openRoom('everyone');
-    if (list) showList();
+    if (!refresh.mine) toast(lost ? `${name} was deleted, or you were removed from it.` : 'That conversation is no longer available.');
+    await openRoom('everyone', inList());
     return;
   }
   const other = Calls.mine && dmPerson(Calls.mine.room);
   if (apart(other)) { Calls.closed(other.room); toast('The call ended.'); }
-  if (had && !group(room)) {
-    // Deleted by its owner, or left.
-    Calls.closed(room);
-    if (!refresh.mine) toast(`${had.name} was deleted, or you were removed from it.`);
-    const list = inList();
-    await openRoom('everyone');
-    if (list) showList();
-    return;
-  }
   const inCall = Calls.mine && group(Calls.mine.room);
   if (Calls.mine?.room.startsWith('g-') && !inCall?.active) { Calls.closed(Calls.mine.room); toast('You are no longer in that group, so the call ended.'); }
   draw();
@@ -346,7 +339,8 @@ $('removeBtn').onclick = async () => {
     if (answer === 'yes' && p) Calls.closed(id);
     await (answer === 'other' ? lan.removeRoom : act)(id);
     await refresh();
-    if (!g) { await openRoom((dmPerson(id) && !apart(dmPerson(id))) || id === 'everyone' ? id : 'everyone'); }
+    document.body.classList.add('list');
+    if (!g) { await openRoom((dmPerson(id) && !apart(dmPerson(id))) || id === 'everyone' ? id : 'everyone', true); }
     showList();
   } catch (e) { toast(e.message); } finally { refresh.mine = false; }
 };
@@ -372,19 +366,25 @@ $('composer').onsubmit = async (e) => {
   const text = $('text').value;
   if (!text.trim()) return;
   near = true;
+  // Cleared first: a second Enter must not send it twice, nor a slow send wipe what comes next.
+  const id = room;
+  $('text').value = '';
+  grow();
   try {
-    await lan.sendText(room, text);
-    $('text').value = '';
-    grow();
-  } catch (err) { toast(err.message); }
+    await lan.sendText(id, text);
+  } catch (err) {
+    toast(err.message);
+    if (room !== id) drafts[id] ||= text;
+    else if (!$('text').value) { $('text').value = text; grow(); }
+  }
 };
 async function sending(promise) {
   near = true;
   $('attach').disabled = true;
-  $('attach').textContent = 'Preparing…';
+  $('attach').title = 'Preparing the files';
   await attempt(promise);
   $('attach').disabled = false;
-  $('attach').textContent = 'Attach';
+  $('attach').title = 'Attach files';
 }
 $('attach').onclick = () => sending(lan.pickFiles(room));
 $('text').onpaste = (e) => {
@@ -439,6 +439,7 @@ $('groupCancel').onclick = () => $('group').close();
 $('group').querySelector('form').onsubmit = async (e) => {
   e.preventDefault();
   const members = [...$('groupPeople').querySelectorAll('input:checked')].map((i) => i.value);
+  members.push(...(editing?.members || []).filter((id) => id !== view.me.id && !person(id))); // members who could not be listed stay
   if (!members.length) return toast('Choose at least one person.');
   try {
     const id = await lan.saveGroup({ id: editing?.id, name: $('groupName').value, members });
@@ -493,6 +494,15 @@ $('search').oninput = drawSidebar;
 
 // ---- news from the network ----
 
+async function redraw() {
+  redraw.timer = null;
+  rows.sort((x, y) => x.at - y.at);
+  // A room left open for days must not grow without end; scrolling up fetches the rest again.
+  if (near && rows.length > 300) { rows = rows.slice(-200); oldest = false; }
+  drawLog();
+  await seen();
+}
+
 lan.on(async (type, a, b) => {
   if (!view) return;
   if (type === 'reset') return location.reload();
@@ -510,15 +520,12 @@ lan.on(async (type, a, b) => {
   if (type === 'message') {
     if (a.kind === 'delete') {
       rows = rows.filter((r) => !(r.id === a.text && r.from === a.from));
-      if (a.room === room) drawLog();
     } else if (a.room === room && !rows.some((r) => r.id === a.id)) {
       rows.push(a);
-      rows.sort((x, y) => x.at - y.at);
-      drawLog();
-      await seen();
     }
-    clearTimeout(refresh.timer);
-    refresh.timer = setTimeout(refresh, 60);
+    // Drawn together: someone new here is sent weeks of messages at once.
+    if (a.room === room) redraw.timer ??= setTimeout(redraw, 50);
+    refresh.timer ??= setTimeout(() => { refresh.timer = null; refresh(); }, 80);
   }
 });
 
@@ -526,8 +533,8 @@ lan.on(async (type, a, b) => {
   view = await lan.view();
   Calls.init(view.me.id);
   document.body.classList.toggle('android', lan.platform === 'android');
-  await openRoom('everyone');
   document.body.classList.add('list');
+  await openRoom('everyone', true);
   draw();
   if (!view.me.name) $('welcome').showModal();
 })();

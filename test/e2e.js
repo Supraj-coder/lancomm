@@ -151,6 +151,38 @@ const audio = (a) => a.run(`let out = []; for (const p of Calls.mine?.peers.valu
   await say(c, 'A slip of the finger'); await until('Asha sees it', sees(a, 'A slip of the finger'));
   await c.run(`const li = [...document.querySelectorAll('#log li.mine')].find((x) => x.textContent.includes('A slip')); li.querySelector('.time .link').click(); $('confirmYes').click();`);
   await until('a message taken back disappears for others', async () => !(await sees(a, 'A slip of the finger')()));
+
+  // The window under strain.
+  const everyone = async () => (await a.run(`return (await lan.view()).rooms.everyone.unread`));
+  await a.run(`const p = refresh(); openRoom('everyone'); await p;`);
+  assert.equal(await a.run(`return room`), 'everyone');
+  await goTo(a, 'Design');
+  await a.run(`const dm = view.people.find((p) => p.name === 'Bilal').room; const all = [refresh(), refresh(), openRoom(dm), refresh()]; await Promise.all(all); if (room !== dm) throw new Error('thrown out of the chat into ' + room);`);
+  await a.run(`$('text').value = 'only once'; $('composer').requestSubmit(); $('composer').requestSubmit(); $('text').value = 'the next one';`);
+  await until('pressing Enter twice sends once', sees(a, 'only once'));
+  await sleep(300);
+  assert.deepEqual(await a.run(`return [rows.filter((r) => r.text === 'only once').length, $('text').value]`), [1, 'the next one']);
+  await a.run(`$('text').value = ''; await sending(Promise.resolve())`);
+  assert.ok(await a.run(`return !!$('attach').querySelector('svg')`), 'the attach button keeps its icon');
+  await goTo(a, 'Everyone');
+  const began = Date.now();
+  await c.run(`for (let i = 1; i <= 600; i++) await lan.sendText('everyone', 'line ' + i)`);
+  await until('600 messages at once are shown', sees(a, 'line 600'));
+  console.log(`     in ${Date.now() - began} ms, ${await a.run('return rows.length')} kept on screen`);
+  assert.ok(Date.now() - began < 8000);
+  await until('and read', async () => !(await everyone()));
+  await a.run(`$('log').scrollTop = 0`);
+  await until('older ones come back on scrolling up', () => a.run(`$('log').scrollTop = 0; return rows.some((r) => r.text === 'line 300')`));
+  await at(400, 780, true);
+  await a.run('showList()');
+  await say(b, 'For later');
+  await goTo(b, 'Everyone'); await say(b, 'Unseen on the phone');
+  await until('a message while the phone shows its list is unread', async () => (await everyone()) === 1);
+  await a.run('setTimeout(() => location.reload(), 50)'); await sleep(1500);
+  assert.equal(await everyone(), 1, 'and still is after the app starts again');
+  await a.cdp('Emulation.clearDeviceMetricsOverride', {});
+  await goTo(a, 'Design'); await goTo(b, 'Design');
+
   await b.run(`$('removeBtn').click()`);
   assert.equal(await b.run(`return $('confirmYes').textContent`), 'Delete group');
   await sleep(200); await b.shot('member-delete.png');
@@ -198,8 +230,9 @@ const audio = (a) => a.run(`let out = []; for (const p of Calls.mine?.peers.valu
   console.log('ALL PASSED');
 })().catch((e) => { console.error('FAILED', e.message); process.exitCode = 1; for (const x of apps) if (x.errors?.length) console.error(x.name, x.errors); }).finally(async () => {
   finished = true;
-  for (const x of apps) { x.expected = true; x.proc.kill(); }
-  await sleep(800);
+  // Until they are gone, their ports are not free for the next run.
+  await Promise.all(apps.map((x) => { x.expected = true; if (x.proc.exitCode !== null || x.proc.signalCode) return null; const over = new Promise((r) => x.proc.once('exit', r)); x.proc.kill(); return Promise.race([over, sleep(8000)]); }));
+  await sleep(500);
   if (!process.exitCode) fs.rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); else console.error('logs in', base);
   process.exit();
 });
