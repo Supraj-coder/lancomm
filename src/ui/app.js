@@ -181,18 +181,36 @@ function fileBody(r) {
   return box;
 }
 
+// Where a message of mine has got to. In a group or Everyone, pressing it names the people.
+function receipt(r) {
+  const [got, read] = [r.got, r.read].map((ids) => ids.filter((id) => id !== view.me.id));
+  const show = (name, text, cls = '') => [icon(name), text, cls];
+  const others = group(r.room)?.members.filter((id) => id !== view.me.id);
+  const count = (ids) => (others ? `${ids.filter((id) => others.includes(id)).length} of ${others.length}` : ids.length);
+  const all = (ids) => others?.length && others.every((id) => ids.includes(id));
+  if (r.room.startsWith('d-')) {
+    const [i, text, cls] = read.length ? show('got', 'Read', 'read') : got.length ? show('got', 'Received') : show('wait', 'Waiting');
+    return el('span', { className: `receipt ${cls}` }, i, text);
+  }
+  const [i, text, cls] = all(read) ? show('got', 'Read by all', 'read') : read.length ? show('got', `Read by ${count(read)}`)
+    : got.length ? show('got', `Received by ${count(got)}`) : show('sent', 'Sent');
+  const names = (ids) => ids.map(nameOf).join(', ');
+  const only = got.filter((id) => !read.includes(id));
+  const who = [read.length && `Read by ${names(read)}.`, only.length && `Received by ${names(only)}.`].filter(Boolean).join(' ') || 'Nobody has received this yet.';
+  return el('button', { type: 'button', className: `receipt ${cls}`, title: who, onclick: () => toast(who) }, i, text);
+}
+
 function drawRow(r, prev) {
   if (r.kind === 'call') return el('li', { className: 'call', textContent: `${r.from === view.me.id ? 'You' : nameOf(r.from)} started a call, ${time(r.at)}`, dataset: { id: r.id } });
   const mine = r.from === view.me.id;
   const first = !prev || prev.kind === 'call' || prev.from !== r.from || r.at - prev.at > 300000 || day(prev.at) !== day(r.at);
   const dm = r.room.startsWith('d-');
-  const status = mine && dm ? (r.delivered ? ', delivered' : ', waiting') : '';
   const drop = mine && el('button', { type: 'button', className: 'link', textContent: 'Delete', onclick: () => deleteMessage(r) });
   return el('li', { className: `${mine ? 'mine' : dm ? '' : 'faced'} ${first ? 'first' : ''}`, dataset: { id: r.id } },
     first && !mine && !dm && face(r.from, nameOf(r.from)),
     first && !mine && !dm && el('div', { className: 'from', textContent: nameOf(r.from) }),
     r.file ? fileBody(r) : el('div', { className: 'bubble' }, ...linkify(r.text)),
-    el('div', { className: 'time', textContent: time(r.at) + status }, drop));
+    el('div', { className: 'time', }, time(r.at), mine && receipt(r), drop));
 }
 
 let near = true;
@@ -487,7 +505,7 @@ lan.on(async (type, a, b) => {
   if (type === 'signal') return Calls.signal(a, b).catch((e) => console.error('call', e));
   if (type === 'online') return Calls.online(a);
   if (type === 'offline') return Calls.offline(a);
-  if (type === 'delivered') { const r = rows.find((x) => x.id === a); if (r) { r.delivered = true; redrawRow(a); } return; }
+  if (type === 'receipts') { for (const x of a) { const r = rows.find((y) => y.id === x.id); if (r) { Object.assign(r, x); redrawRow(x.id); } } return; }
   if (type === 'file') { const r = rows.find((x) => x.id === a.id); if (r) { r.file = a.file; redrawRow(a.id); } return; }
   if (type === 'message') {
     if (a.kind === 'delete') {

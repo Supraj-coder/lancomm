@@ -1,5 +1,6 @@
 // What this device remembers: an append-only message log and one small state file.
-// Log lines: {m, at, u} a message (u: unread), {d} delivered, {r} a room was read,
+// Log lines: {m, at, u, v} a message (u: unread, v: read here), {d, p, s} person p received (s: read)
+// message d, {r, q} a room was read (q: only its count cleared),
 // {g, room, ts} a message removed here, kept by id so that others do not send it back.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -29,9 +30,13 @@ class Store {
         if (!line) continue;
         let x;
         try { x = JSON.parse(line); } catch { continue; } // a line cut short by a power loss
-        if (x.m) this._index(x.m, x.at, !!x.u);
-        else if (x.d) { const row = this.byId.get(x.d); if (row) row.delivered = true; }
-        else if (x.r) this._read(x.r);
+        if (x.m) this._index(x.m, x.at, !!x.u).seen = !!x.v;
+        else if (x.d) {
+          const row = this.byId.get(x.d);
+          // 1.1.0 did not write who, as only a direct message had this: the other of the two.
+          const who = x.p || row?.m.room.split('-').slice(1).find((id) => id !== row.m.from);
+          if (row && who) (x.s ? row.read : row.got).add(who);
+        } else if (x.r) this._read(x.r, !x.q);
         else if (x.g && x.ts > Date.now() - SYNC_WINDOW * 1.5) this.gone.set(x.g, { room: x.room, ts: x.ts });
       }
       // Starting afresh drops what was deleted and any half-written last line.
@@ -41,7 +46,8 @@ class Store {
 
   _index(m, at, unread) {
     if (this.byId.has(m.id)) return this.byId.get(m.id);
-    const row = { m, at, unread, delivered: false };
+    // got and read: who has received and who has read a message written here. seen: read here.
+    const row = { m, at, unread, seen: false, got: new Set(), read: new Set() };
     this.byId.set(m.id, row);
     if (m.kind === 'delete') this.deletions.set(`${m.text} ${m.from}`, true);
     if (!this.byRoom.has(m.room)) this.byRoom.set(m.room, []);
@@ -59,8 +65,9 @@ class Store {
     for (const [room, list] of this.byRoom) {
       for (const row of list) {
         if (this.hidden(row)) continue;
-        lines.push(JSON.stringify({ m: row.m, at: row.at, u: row.unread ? 1 : undefined }));
-        if (row.delivered) lines.push(JSON.stringify({ d: row.m.id }));
+        lines.push(JSON.stringify({ m: row.m, at: row.at, u: row.unread ? 1 : undefined, v: row.seen ? 1 : undefined }));
+        for (const p of row.got) lines.push(JSON.stringify({ d: row.m.id, p }));
+        for (const p of row.read) lines.push(JSON.stringify({ d: row.m.id, p, s: 1 }));
       }
       if (!list.length) this.byRoom.delete(room);
     }
@@ -92,12 +99,21 @@ class Store {
     this._rewrite();
   }
 
-  markDelivered(id) {
-    const row = this.byId.get(id);
-    if (!row || row.delivered) return false;
-    row.delivered = true;
-    this._line({ d: id });
-    return true;
+  // Notes that a person has received, or read, these messages. Returns the rows this changed.
+  receipts(rows, p, read) {
+    const lines = [];
+    const changed = rows.filter((row) => {
+      if (read ? row.read.has(p) : row.got.has(p)) return false;
+      for (const s of read ? [0, 1] : [0]) {
+        const set = s ? row.read : row.got;
+        if (set.has(p)) continue;
+        set.add(p);
+        lines.push(`${JSON.stringify({ d: row.m.id, p, s: s || undefined })}\n`);
+      }
+      return true;
+    });
+    if (lines.length) fs.appendFileSync(this.logFile, lines.join(''), { mode: 0o600 });
+    return changed;
   }
 
   recent(room) {
@@ -118,16 +134,17 @@ class Store {
 
   unread(room) { return this.shown(room).filter((r) => r.unread).length; }
 
-  _read(room) {
-    let any = false;
-    for (const r of this.byRoom.get(room) || []) if (r.unread) { r.unread = false; any = true; }
-    return any;
+  _read(room, seen) {
+    const rows = (this.byRoom.get(room) || []).filter((r) => r.unread);
+    for (const r of rows) { r.unread = false; r.seen = seen; }
+    return rows;
   }
 
-  markRead(room) {
-    if (!this._read(room)) return false;
-    this._line({ r: room });
-    return true;
+  // Returns what was unread. Without seen the count goes, but nobody is told it was read.
+  markRead(room, seen = true) {
+    const rows = this._read(room, seen);
+    if (rows.length) this._line({ r: room, q: seen ? undefined : 1 });
+    return rows;
   }
 
   save() {

@@ -46,7 +46,7 @@ test('a direct message arrives, is marked delivered and is seen by nobody else',
   await link(a, b); await link(a, c); await link(b, c);
   const room = dmRoom(a.me.id, b.me.id);
   const row = a.sendText(room, 'hello');
-  await until(() => row.delivered);
+  await until(() => row.got.size);
   assert.deepEqual(texts(b, room), ['hello']);
   assert.deepEqual(texts(c, room), []);
   assert.throws(() => c.sendText(room, 'let me in'));
@@ -58,7 +58,7 @@ test('both dialling at once leaves one working link', async (t) => {
   await until(() => a.links.has(b.me.id) && b.links.has(a.me.id));
   await new Promise((r) => setTimeout(r, 400));
   const row = a.sendText(dmRoom(a.me.id, b.me.id), 'still here');
-  await until(() => row.delivered);
+  await until(() => row.got.size);
 });
 
 test('a message to someone away arrives later, after a restart of the sender', async (t) => {
@@ -71,7 +71,7 @@ test('a message to someone away arrives later, after a restart of the sender', a
   a = await person(t, 'A', { dir });
   await link(a, b);
   await until(() => texts(b, room).length === 1);
-  await until(() => a.store.byRoom.get(room)[0].delivered);
+  await until(() => a.store.byRoom.get(room)[0].got.size);
 });
 
 test('a post to everyone reaches a latecomer through someone else, file included', async (t) => {
@@ -329,6 +329,159 @@ test('adding the address of someone removed restores them, now or when they answ
   await until(() => !a.links.size && !b.links.size);
   await link(a, b);
   assert.equal(a.view().people[0].removed, true, 'an address added earlier does not undo a later removal');
+});
+
+test('the writer learns who received and who read, also after being away and after a restart', async (t) => {
+  const [a, b, c] = await Promise.all(['A', 'B', 'C'].map((n) => person(t, n)));
+  await link(a, b); await link(a, c);
+  const g = a.saveGroup({ name: 'Team', members: [b.me.id, c.me.id] });
+  await until(() => b.view().groups.length && c.view().groups.length);
+  const row = a.sendText(g, 'hello');
+  await until(() => row.got.size === 2);
+  assert.equal(row.read.size, 0, 'received is not read');
+  b.markRead(g);
+  await until(() => row.read.size === 1);
+  assert.deepEqual([...row.read], [b.me.id]);
+  a.links.get(c.me.id).socket.destroy();
+  await until(() => !a.links.has(c.me.id) && !c.links.has(a.me.id));
+  c.markRead(g);
+  await link(a, c);
+  await until(() => row.read.size === 2);
+  // Nobody can say it for someone else, or about a message that is not mine.
+  const dm = dmRoom(a.me.id, b.me.id);
+  const secret = a.sendText(dm, 'just us');
+  await until(() => secret.got.size === 1);
+  c.to(a.me.id, { t: 'read', ids: [secret.m.id, 'nonsense', null] });
+  c.sendText('everyone', 'done');
+  await until(() => texts(a, 'everyone').length === 1);
+  assert.equal(secret.read.size, 0);
+  a.stop();
+  const again = await person(t, 'A', { dir: path.dirname(a.store.logFile) });
+  const kept = again.store.byId.get(row.m.id);
+  assert.deepEqual([kept.got.size, kept.read.size, again.store.byId.get(secret.m.id).read.size], [2, 2, 0]);
+});
+
+const unlink = async (a, b) => {
+  a.links.get(b.me.id).socket.destroy();
+  await until(() => !a.links.has(b.me.id) && !b.links.has(a.me.id));
+};
+
+test('receipts: the reader restarts before the writer is back', async (t) => {
+  const [a, b] = await Promise.all(['A', 'B'].map((n) => person(t, n)));
+  await link(a, b);
+  const room = dmRoom(a.me.id, b.me.id);
+  const [one, two] = [a.sendText(room, 'one'), a.sendText(room, 'two')];
+  await until(() => two.got.size);
+  await unlink(a, b);
+  b.markRead(room);
+  b.stop();
+  // Twice: the log is rewritten at each start.
+  (await person(t, 'B', { dir: path.dirname(b.store.logFile) })).stop();
+  const again = await person(t, 'B', { dir: path.dirname(b.store.logFile) });
+  await link(a, again);
+  await until(() => one.read.size && two.read.size);
+});
+
+test('receipts: a message passed on by a third person', async (t) => {
+  const [a, b, c] = await Promise.all(['A', 'B', 'C'].map((n) => person(t, n)));
+  await link(a, b);
+  const row = a.sendText('everyone', 'hello');
+  await until(() => row.got.size === 1);
+  await unlink(a, b);
+  await link(b, c);
+  await until(() => texts(c, 'everyone').length === 1);
+  c.markRead('everyone');
+  assert.equal(row.got.size, 1);
+  await link(a, c);
+  // Whoever joined later was shown it as history, so it is received; read only if it was unread there.
+  await until(() => row.got.has(c.me.id));
+  assert.deepEqual([...row.read], c.store.byId.get(row.m.id).seen ? [c.me.id] : []);
+});
+
+test('receipts: someone who left the group, and one who joins later', async (t) => {
+  const [a, b, c] = await Promise.all(['A', 'B', 'C'].map((n) => person(t, n)));
+  await link(a, b); await link(a, c);
+  const g = a.saveGroup({ name: 'Team', members: [b.me.id] });
+  await until(() => b.view().groups.length);
+  const row = a.sendText(g, 'hello');
+  await until(() => row.got.size === 1);
+  b.leaveGroup(g);
+  await until(() => a.view().groups[0].members.length === 1);
+  b.to(a.me.id, { t: 'read', ids: [row.m.id] });
+  a.saveGroup({ id: g, name: 'Team', members: [c.me.id] });
+  await until(() => row.got.has(c.me.id));
+  assert.equal(row.read.size, 0, 'neither has read it');
+  const next = a.sendText(g, 'welcome');
+  await until(() => next.got.has(c.me.id));
+  c.markRead(g);
+  await until(() => next.read.has(c.me.id));
+  assert.equal(next.got.has(b.me.id), false);
+});
+
+test('receipts: read before a removal is reported once restored', async (t) => {
+  const [a, b] = await Promise.all(['A', 'B'].map((n) => person(t, n)));
+  await link(a, b);
+  const room = dmRoom(a.me.id, b.me.id);
+  const row = a.sendText(room, 'hello');
+  await until(() => row.got.size);
+  await unlink(a, b);
+  b.markRead(room);
+  b.removePerson(a.me.id);
+  await link(a, b);
+  await until(() => a.view().people[0].removedBy);
+  assert.equal(row.read.size, 0);
+  b.restorePerson(a.me.id);
+  await until(() => !a.view().people[0].removedBy);
+  // B's removal took the chat off B's device, so only what was known before can be told.
+  const back = a.sendText(room, 'again');
+  await until(() => back.got.size);
+  b.markRead(room);
+  await until(() => back.read.size);
+});
+
+test('receipts: only for a message of mine, told by someone it was sent to', async (t) => {
+  const [a, b, c] = await Promise.all(['A', 'B', 'C'].map((n) => person(t, n)));
+  await link(a, b); await link(a, c); await link(b, c);
+  const theirs = b.sendText('everyone', 'from b');
+  await until(() => a.store.has(theirs.m.id));
+  const g = a.saveGroup({ name: 'Two', members: [b.me.id] });
+  const row = a.sendText(g, 'private');
+  await until(() => row.got.size);
+  for (const ids of [[theirs.m.id, row.m.id], 'x', null, [{}], [['a']]]) c.to(a.me.id, { t: 'read', ids });
+  c.to(a.me.id, { t: 'got', id: row.m.id });
+  c.to(a.me.id, { t: 'got' });
+  c.sendText('everyone', 'done');
+  await until(() => texts(a, 'everyone').includes('done'));
+  assert.deepEqual([[...row.got], row.read.size, a.store.byId.get(theirs.m.id).read.size], [[b.me.id], 0, 0]);
+});
+
+test('what 1.1.0 kept is read as it was meant', async (t) => {
+  const [a, b] = await Promise.all(['A', 'B'].map((n) => person(t, n)));
+  await link(a, b);
+  const room = dmRoom(a.me.id, b.me.id);
+  const row = a.sendText(room, 'old');
+  const all = a.sendText('everyone', 'old too');
+  await until(() => row.got.size && all.got.size);
+  a.stop();
+  const dir = path.dirname(a.store.logFile);
+  fs.writeFileSync(a.store.logFile, [{ m: row.m, at: row.at }, { d: row.m.id }, { m: all.m, at: all.at }, { d: all.m.id }].map((l) => JSON.stringify(l) + '\n').join(''));
+  const state = JSON.parse(fs.readFileSync(path.join(dir, 'state.json')));
+  delete state.removed; delete state.removedBy;
+  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(state));
+  const again = await person(t, 'A', { dir });
+  assert.deepEqual([...again.store.byId.get(row.m.id).got], [b.me.id]);
+  assert.equal(again.store.byId.get(all.m.id).got.size, 0);
+  assert.equal(again.view().people[0].removed, false);
+});
+
+test('a chat closed by a removal is not reported as read', async (t) => {
+  const [a, b] = await Promise.all(['A', 'B'].map((n) => person(t, n)));
+  await link(a, b);
+  const row = a.sendText(dmRoom(a.me.id, b.me.id), 'unread');
+  await until(() => row.got.size);
+  a.removePerson(b.me.id);
+  await until(() => b.view().people[0].removedBy);
+  assert.equal(b.store.byId.get(row.m.id).seen, false);
 });
 
 test('a message taken back goes everywhere, and only its author can do it', async (t) => {

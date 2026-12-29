@@ -38,7 +38,7 @@ function events(node, send) {
   node.on('change', () => { pending ??= setTimeout(() => { pending = null; send('change'); }, 100); });
   node.on('message', (row) => send('message', node.row(row)));
   node.on('file', (id) => { const row = node.store.byId.get(id); if (row) send('file', node.row(row)); });
-  for (const e of ['failed', 'problem', 'delivered', 'signal', 'online', 'offline', 'reset']) node.on(e, (...a) => send(e, ...a));
+  for (const e of ['failed', 'problem', 'receipts', 'signal', 'online', 'offline', 'reset']) node.on(e, (...a) => send(e, ...a));
 }
 
 function notice(node, m, count = 1) {

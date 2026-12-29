@@ -53,6 +53,7 @@ const forward = () => adb(`shell 'p=$(pidof ${PKG}); grep -o "webview_devtools_r
 (async () => {
   adb(`install -r ${DIR}/LANComm-test.apk`);
   adb(`shell pm clear ${PKG}`);
+  await sleep(2500); // Android takes the old window away a moment later, and a new one with it
   adb(`shell 'pm grant ${PKG} android.permission.RECORD_AUDIO; pm grant ${PKG} android.permission.POST_NOTIFICATIONS; cmd deviceidle whitelist +${PKG}; logcat -c; am start -n ${PKG}/.MainActivity'`);
   ssh(`rm -rf ${DIR}/home; mkdir -p ${DIR}/home; cd ${DIR}; LANCOMM_QUIET=1 LANCOMM_HOME=${DIR}/home setsid nohup desk/LANComm-linux-x64/lancomm --remote-debugging-port=9351 --ozone-platform=headless --disable-gpu --no-sandbox --use-fake-device-for-media-stream --use-fake-ui-for-media-stream > desk.log 2>&1 < /dev/null & echo $! > ${DIR}/desk.pid`);
   let sock = '';
@@ -75,7 +76,7 @@ const forward = () => adb(`shell 'p=$(pidof ${PKG}); grep -o "webview_devtools_r
   await say(desk, 'Hello phone, see https://example.com');
   await until('the phone sees the reply', sees(phone, 'Hello phone'));
   await until('an open conversation counts as read', () => phone.run(`return view.rooms[room].unread === 0`));
-  await until('and it is marked delivered', sees(desk, 'delivered'));
+  await until('and it is marked read', sees(desk, 'Read'));
 
   const png = fs.readFileSync(path.join(__dirname, '../src/ui/icon.png')).toString('base64');
   const bytes = `Uint8Array.from(atob('${png}'), (c) => c.charCodeAt(0))`;

@@ -403,7 +403,7 @@ class Node extends EventEmitter {
     const room = dmRoom(this.me.id, id);
     if (on) {
       this.state.removedBy[id] = 1;
-      this.store.markRead(room); // nothing unread may be left in a conversation that cannot be opened
+      this.store.markRead(room, false); // nothing unread may be left in a conversation that cannot be opened
       this.late.delete(room);
     } else {
       delete this.state.removedBy[id];
@@ -546,7 +546,8 @@ class Node extends EventEmitter {
     const fresh = m.from !== this.me.id && m.kind !== 'delete' && (live || m.ts > Math.max(this.state.since, this.state.groups[m.room]?.joined || 0));
     const row = this.store.add(m, at, fresh);
     if (m.kind === 'delete') this._dropFile(m.text);
-    this.to(via, { t: 'got', id: m.id });
+    // The writer too, when it came through someone else.
+    for (const id of new Set([via, m.from])) this.to(id, { t: 'got', id: m.id });
     if (!this.state.people[m.from] && m.from !== this.me.id) {
       this.state.people[m.from] = { name: cleanName(m.name) || 'Someone', host: '', platform: '', ip: '', port: 0, seen: m.ts };
       this.store.save();
@@ -571,6 +572,7 @@ class Node extends EventEmitter {
   // written to someone who was away reaches them, from anyone who has it.
   _offerRoom(id, room) {
     this.to(id, { t: 'have', room, ids: this.store.known(room) });
+    this._tellRead(id, room, this.store.recent(room)); // what was read here while they were away
   }
 
   _offerHistory(id) {
@@ -585,16 +587,15 @@ class Node extends EventEmitter {
       case 'ping': return;
       case 'msg': return this._receive(id, f.m, true);
       case 'old': return this._receive(id, f.m, false);
-      case 'got': return this._delivered(id, f.id);
+      case 'got': return this._receipts(id, [f.id], false);
+      case 'read': return Array.isArray(f.ids) ? this._receipts(id, f.ids, true) : undefined;
       case 'group': return this._group(id, f.g);
       case 'apart': return this._setApart(id, f.on === true);
       case 'have': {
         if (!Array.isArray(f.ids) || !this.canAccess(f.room, id) || !this.canAccess(f.room, this.me.id)) return;
         const theirs = new Set(f.ids);
-        for (const r of this.store.recent(f.room)) {
-          if (theirs.has(r.m.id)) this._delivered(id, r.m.id);
-          else if (!this.store.hidden(r)) this.to(id, { t: 'old', m: r.m });
-        }
+        for (const r of this.store.recent(f.room)) if (!theirs.has(r.m.id) && !this.store.hidden(r)) this.to(id, { t: 'old', m: r.m });
+        this._receipts(id, f.ids, false);
         return;
       }
       case 'call':
@@ -605,10 +606,10 @@ class Node extends EventEmitter {
     }
   }
 
-  _delivered(id, messageId) {
-    const row = this.store.byId.get(messageId);
-    if (!row || row.m.from !== this.me.id || row.m.room !== dmRoom(this.me.id, id)) return;
-    if (this.store.markDelivered(messageId)) this.emit('delivered', messageId);
+  _receipts(id, ids, read) {
+    const rows = ids.map((x) => this.store.byId.get(x)).filter((r) => r && r.m.from === this.me.id && r.m.kind !== 'delete' && this.canAccess(r.m.room, id));
+    const changed = this.store.receipts(rows, id, read);
+    if (changed.length) this.emit('receipts', changed.map((r) => ({ id: r.m.id, got: [...r.got], read: [...r.read] })));
   }
 
   // ---- files -------------------------------------------------------------------------
@@ -824,7 +825,17 @@ class Node extends EventEmitter {
     return back.map((id) => this.state.people[id].name);
   }
 
-  markRead(room) { return this.store.markRead(room); }
+  markRead(room) {
+    const rows = this.store.markRead(room);
+    for (const from of new Set(rows.map((r) => r.m.from))) this._tellRead(from, room, rows);
+    return rows.length > 0;
+  }
+
+  // Tells the writer which of their messages were read here.
+  _tellRead(id, room, rows) {
+    const ids = rows.filter((r) => r.seen && r.m.from === id).map((r) => r.m.id);
+    if (ids.length && this.canAccess(room, id)) this.to(id, { t: 'read', ids });
+  }
 
   view() {
     const now = Date.now();
@@ -853,7 +864,7 @@ class Node extends EventEmitter {
 
   row(r) {
     const { id, room, from, name, ts, kind, text, file } = r.m;
-    return { id, room, from, name, ts, at: r.at, kind, text, delivered: r.delivered, file: file ? { name: file.name, size: file.size, ...this.fileState(id) } : null };
+    return { id, room, from, name, ts, at: r.at, kind, text, got: [...r.got], read: [...r.read], file: file ? { name: file.name, size: file.size, ...this.fileState(id) } : null };
   }
 }
 

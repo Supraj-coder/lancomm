@@ -72,7 +72,13 @@ async function open(name, port, env = {}) {
 }
 
 const say = (a, text) => a.run(`$('text').value = ${JSON.stringify(text)}; $('composer').requestSubmit();`);
-const goTo = (a, name) => a.run(`const b = [...document.querySelectorAll('#rooms > button')].find((b) => b.querySelector('.name').textContent === ${JSON.stringify(name)}); if (!b) throw new Error('no room ${name}'); b.click(); await new Promise((r) => setTimeout(r, 200));`);
+const goTo = async (a, name) => {
+  const click = `const b = [...document.querySelectorAll('#rooms > button')].find((b) => b.querySelector('.name').textContent === ${JSON.stringify(name)}); b?.click(); return !!b`;
+  for (let i = 0; !(await a.run(click)); i++) { if (i > 25) throw new Error(`no room ${name}`); await sleep(200); }
+  await sleep(200);
+};
+// The receipt under the last message of mine.
+const receipt = (a, text) => () => a.run(`return [...document.querySelectorAll('#log .receipt')].at(-1)?.textContent === ${JSON.stringify(text)}`);
 const sees = (a, text) => () => a.run(`return $('log').textContent.includes(${JSON.stringify(text)})`);
 const audio = (a) => a.run(`let out = []; for (const p of Calls.mine?.peers.values() || []) { let v = { state: p.pc.connectionState, energy: 0, packets: 0 }; (await p.pc.getStats()).forEach((s) => { if (s.type === 'inbound-rtp') { v.energy = s.totalAudioEnergy; v.packets = s.packetsReceived; } if (s.type === 'remote-candidate') v.ip = s.address; }); out.push(v); } return out;`);
 
@@ -91,7 +97,14 @@ const audio = (a) => a.run(`let out = []; for (const p of Calls.mine?.peers.valu
   await goTo(a, 'Bilal'); await goTo(b, 'Asha');
   await say(a, '<img src=x onerror=alert(1)> is shown as text');
   await until('a direct message arrives as plain text', sees(b, '<img src=x'));
-  await until('and is marked delivered', sees(a, 'delivered'));
+  await until('and is marked read, as Bilal has it open', receipt(a, 'Read'));
+  await goTo(b, 'Everyone');
+  await say(a, 'While you look elsewhere');
+  await until('a message in a chat Bilal has not open is received', receipt(a, 'Received'));
+  await sleep(700);
+  assert.ok(await receipt(a, 'Received')(), 'and not read');
+  await goTo(b, 'Asha');
+  await until('and read once it is opened', receipt(a, 'Read'));
   assert.ok(!(await sees(c, 'is shown as text')()));
 
   await a.run(`await lan.sendBytes(room, 'chart.png', Uint8Array.from(atob('${fs.readFileSync(path.join(root, 'src/ui/icon.png')).toString('base64')}'), (c) => c.charCodeAt(0)))`);
@@ -121,6 +134,10 @@ const audio = (a) => a.run(`let out = []; for (const p of Calls.mine?.peers.valu
   await say(c, 'Joining from my desk'); await until('chat works during the call', sees(a, 'Joining from my desk'));
   await a.shot('group-call.png');
   const at = (width, height, mobile) => a.cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
+  await say(a, 'Here is the plan');
+  await until('a group message says how many received or read it', () => a.run(`return / (by [12] of 2|by all)/.test($('log').textContent)`));
+  await a.run(`$('log').querySelector('button.receipt').click()`);
+  await until('and names them', () => a.run(`return /(Read|Received) by .*(Bilal|Chitra)/.test($('toast').textContent)`));
   await at(1080, 720, false); await sleep(200); await a.shot('wide.png');
   await at(400, 780, true); await sleep(200); await a.shot('narrow.png');
   await a.run('showList()'); await sleep(200); await a.shot('narrow-list.png');
@@ -132,7 +149,7 @@ const audio = (a) => a.run(`let out = []; for (const p of Calls.mine?.peers.valu
   await b.run(`Calls.leave()`); await c.run(`Calls.leave()`);
 
   await say(c, 'A slip of the finger'); await until('Asha sees it', sees(a, 'A slip of the finger'));
-  await c.run(`const li = [...document.querySelectorAll('#log li.mine')].find((x) => x.textContent.includes('A slip')); li.querySelector('.time button').click(); $('confirmYes').click();`);
+  await c.run(`const li = [...document.querySelectorAll('#log li.mine')].find((x) => x.textContent.includes('A slip')); li.querySelector('.time .link').click(); $('confirmYes').click();`);
   await until('a message taken back disappears for others', async () => !(await sees(a, 'A slip of the finger')()));
   await b.run(`$('removeBtn').click()`);
   assert.equal(await b.run(`return $('confirmYes').textContent`), 'Delete group');
@@ -155,10 +172,12 @@ const audio = (a) => a.run(`let out = []; for (const p of Calls.mine?.peers.valu
   await goTo(a, 'Bilal');
   await until('Bilal shows as offline', () => a.run(`return $('notice').textContent.includes('offline')`));
   await say(a, 'See this when you are back');
+  await until('it is waiting', receipt(a, 'Waiting'));
   await a.shot('offline.png');
   const b2 = await open('Bilal', 9344);
-  await until('the waiting message is delivered', sees(a, 'See this when you are back'));
+  await until('the waiting message is received', receipt(a, 'Received'));
   await goTo(b2, 'Asha');
+  await until('and read', receipt(a, 'Read'));
   assert.equal(await a.run(`return view.people.filter((p) => p.name === 'Bilal').length`), 1, 'one Bilal after the restart');
   await until('and read after the restart', sees(b2, 'See this when you are back'));
   await goTo(a, 'Chitra');
