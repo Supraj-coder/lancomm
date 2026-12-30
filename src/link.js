@@ -13,7 +13,8 @@ const launcher = (packaged) => (settings, ended) => {
   p.on('exit', ended);
   p.stdin.on('error', () => {});
   p.stdin.write(`${JSON.stringify(settings)}\n`);
-  return () => p.kill();
+  // It ends by itself when the app lets go of it, once it has closed what was open.
+  return () => { setTimeout(() => p.kill(), 3000).unref(); };
 };
 
 // Signing in with the same account is what puts people in the same place, so it is shown.

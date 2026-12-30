@@ -82,7 +82,7 @@ type State struct {
 	State   string `json:"state"`
 	URL     string `json:"url,omitempty"`
 	Asked   int    `json:"asked"` // which sign-in request the page belongs to
-	Up      bool   `json:"up"` // Tailscale itself can be reached right now
+	Up      bool   `json:"up"`    // Tailscale itself can be reached right now
 	IP      string `json:"ip,omitempty"`
 	Tailnet string `json:"tailnet,omitempty"`
 	Expires int64  `json:"expires,omitempty"` // when Tailscale will ask to sign in again
@@ -156,6 +156,8 @@ func Run(cfg Config) error {
 			l.say(map[string]any{"t": "problem", "error": err.Error()})
 		}
 	}
+	// The app is gone. Its connections end with it, and the others are to hear of that.
+	time.Sleep(700 * time.Millisecond)
 	return nil
 }
 
@@ -399,12 +401,6 @@ func (l *link) relay(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	at := udp.LocalAddr().(*net.UDPAddr).Port
-	// Also over TCP, on the same port, for a system whose browser part cannot send to it by UDP.
-	tcp, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", at))
-	if err != nil {
-		udp.Close()
-		return 0, err
-	}
 	allow := func(_ net.Addr, ip net.IP) bool {
 		a, ok := netip.AddrFromSlice(ip)
 		return ok && tsaddr.IsTailscaleIP(a.Unmap())
@@ -415,11 +411,9 @@ func (l *link) relay(ctx context.Context) (int, error) {
 			return turn.GenerateAuthKey(user, realm, l.cfg.Secret), user == "app"
 		},
 		PacketConnConfigs: []turn.PacketConnConfig{{PacketConn: udp, RelayAddressGenerator: far{l}, PermissionHandler: allow}},
-		ListenerConfigs:   []turn.ListenerConfig{{Listener: tcp, RelayAddressGenerator: far{l}, PermissionHandler: allow}},
 	})
 	if err != nil {
 		udp.Close()
-		tcp.Close()
 		return 0, err
 	}
 	context.AfterFunc(ctx, func() { s.Close() })

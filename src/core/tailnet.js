@@ -130,7 +130,7 @@ class Tailnet extends EventEmitter {
   // the Tailscale network.
   ice() {
     if (!this.ready) return null;
-    return { iceServers: [{ urls: ['udp', 'tcp'].map((t) => `turn:127.0.0.1:${this.ready.relay}?transport=${t}`), username: 'app', credential: this.secret }], iceTransportPolicy: 'relay' };
+    return { iceServers: [{ urls: `turn:127.0.0.1:${this.ready.relay}?transport=udp`, username: 'app', credential: this.secret }], iceTransportPolicy: 'relay' };
   }
 
   stop() {
