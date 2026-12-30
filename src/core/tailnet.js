@@ -56,14 +56,15 @@ class Tailnet extends EventEmitter {
     if (this.stopped) return;
     const settings = { hub: `127.0.0.1:${this.server.address().port}`, secret: this.secret, dir: this.dir, host: this.host, control: this.control, net: this.net, debug: !!process.env.WAN_DEBUG };
     let over = false;
-    this.end = this.launch(settings, () => {
+    this.ended = () => {
       if (over) return;
       over = true;
       this.control_?.destroy();
       this._set({ state: 'Starting', peers: [] });
       this.ready = null;
       if (!this.stopped) this.again = setTimeout(() => this._launch(), this.wait = Math.min(this.wait * 2, 60000));
-    });
+    };
+    this.end = this.launch(settings, this.ended);
   }
 
   async _arrived(socket) {
@@ -82,6 +83,9 @@ class Tailnet extends EventEmitter {
 
   _listen(socket) {
     this.control_ = socket;
+    const { ended } = this;
+    socket.on('close', () => ended()); // a library cannot say so itself
+    if (this.net) this._say({ t: 'net', net: this.net }); // it may have changed since the start
     let buf = '';
     socket.setEncoding('utf8');
     socket.on('data', (chunk) => {
@@ -92,6 +96,7 @@ class Tailnet extends EventEmitter {
         const m = JSON.parse(line);
         if (m.t === 'ready') { this.ready = m; this.wait = 1000; this.emit('ready'); }
         else if (m.t === 'state') this._set(m);
+        else if (m.t === 'notice') this.emit('notice', m.text);
         else if (m.t === 'failed' || m.t === 'problem') this.emit('problem', m.error);
       }
     });

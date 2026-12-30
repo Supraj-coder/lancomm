@@ -51,7 +51,6 @@ public class MainActivity extends Activity {
   private String room;
   private Runnable afterAsking;
   private int pickId;
-  private String pickRoom;
 
   @SuppressLint("SetJavaScriptEnabled")
   @Override protected void onCreate(Bundle state) {
@@ -137,7 +136,7 @@ public class MainActivity extends Activity {
     Core.screen = null;
     LanService.visible = false;
     if (live == this) live = null;
-    setCall(false, false);
+    setCall(false, false, false);
     web.destroy();
     web = null;
     super.onDestroy();
@@ -147,9 +146,9 @@ public class MainActivity extends Activity {
     web.evaluateJavascript("window.goBack ? goBack() : false", v -> { if (!"true".equals(v)) moveTaskToBack(true); });
   }
 
-  private void setCall(boolean on, boolean camera) {
+  private void setCall(boolean on, boolean camera, boolean watching) {
     // Nobody touches the screen while they look at each other.
-    if (camera) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    if (camera || watching) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     AudioManager a = getSystemService(AudioManager.class);
     a.setMode(on ? AudioManager.MODE_IN_COMMUNICATION : AudioManager.MODE_NORMAL);
@@ -157,6 +156,15 @@ public class MainActivity extends Activity {
     if (LanService.live != null) {
       try { LanService.live.foreground(on && granted(Manifest.permission.RECORD_AUDIO), camera && granted(Manifest.permission.CAMERA)); } catch (Exception e) { android.util.Log.w("LANComm", "service type", e); }
     }
+  }
+
+  private boolean headset() {
+    for (AudioDeviceInfo d : getSystemService(AudioManager.class).getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+      int t = d.getType();
+      if (t == AudioDeviceInfo.TYPE_WIRED_HEADSET || t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || t == AudioDeviceInfo.TYPE_USB_HEADSET
+          || t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || t == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || t == 26 /* TYPE_BLE_HEADSET */) return true;
+    }
+    return false;
   }
 
   private void loud(boolean on) {
@@ -174,8 +182,12 @@ public class MainActivity extends Activity {
         switch (name) {
           case "quit": startService(new Intent(MainActivity.this, LanService.class).setAction("quit")); return;
           case "attention": case "badge": reply(id, Core.value(null)); return;
-          case "inCall": runOnUiThread(() -> { setCall(args.optBoolean(0), args.optBoolean(1)); reply(id, Core.value(null)); }); return;
-          case "loud": runOnUiThread(() -> { loud(args.optBoolean(0)); reply(id, Core.value(null)); }); return;
+          case "inCall": runOnUiThread(() -> { setCall(args.optBoolean(0), args.optBoolean(1), args.optBoolean(2)); reply(id, Core.value(null)); }); return;
+          case "loud": runOnUiThread(() -> {
+            boolean leave = args.optBoolean(1) && headset(); // asked for by the app itself, not the person
+            if (!leave) loud(args.optBoolean(0));
+            reply(id, Core.value(!leave));
+          }); return;
           case "microphone": case "camera":
             runOnUiThread(() -> {
               String what = name.equals("camera") ? Manifest.permission.CAMERA : Manifest.permission.RECORD_AUDIO;
@@ -210,10 +222,15 @@ public class MainActivity extends Activity {
           case "pickFiles":
             runOnUiThread(() -> {
               pickId = id;
-              pickRoom = args.optString(0);
               startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), 3);
             });
             return;
+          case "unpick": { // picked, but then not sent
+            File f = new File(args.getString(0)).getCanonicalFile();
+            if (f.getParent().startsWith(new File(getFilesDir(), "data/files/sent-").getCanonicalPath()) && f.delete()) f.getParentFile().delete();
+            reply(id, Core.value(null));
+            return;
+          }
           case "open": case "reveal": new Thread(() -> reply(id, file(args.optString(0), name.equals("open")))).start(); return;
           case "markRead": if (LanService.live != null) LanService.live.seen(args.getString(0)); break;
           default:
@@ -252,7 +269,6 @@ public class MainActivity extends Activity {
   @Override protected void onActivityResult(int code, int result, Intent data) {
     if (code != 3) return;
     int id = pickId;
-    String to = pickRoom;
     List<Uri> uris = new ArrayList<>();
     if (result == RESULT_OK && data != null) {
       ClipData many = data.getClipData();
@@ -270,9 +286,9 @@ public class MainActivity extends Activity {
           if (!dir.mkdirs()) throw new IOException("This file could not be copied.");
           File f = new File(dir, name.replaceAll("[/\\x00]", "_"));
           try (InputStream in = getContentResolver().openInputStream(u); OutputStream o = new FileOutputStream(f)) { Core.copy(in, o); }
-          paths.put(f.getPath());
+          paths.put(new JSONObject().put("path", f.getPath()).put("name", f.getName()).put("size", f.length()));
         }
-        Core.call("sendPaths", new JSONArray().put(to).put(paths), r -> reply(id, r));
+        reply(id, Core.value(paths));
       } catch (Exception e) {
         reply(id, Core.error(e.getMessage()));
       }

@@ -86,8 +86,6 @@ const Calls = {
         if (this.mine !== c) return track.stop();
         c.cam = track;
         c.picture = s;
-        // A phone held out to be looked at is not at the ear.
-        if (lan.platform === 'android' && c.loud === undefined) { c.loud = true; lan.loud(true).catch(() => {}); }
         track.onended = () => { if (c.cam === track) { this.stopCamera(c); this.onnote('Your camera stopped.'); this.announce(); this.onchange(); } };
       } catch (e) {
         this.stopCamera(c);
@@ -97,11 +95,23 @@ const Calls = {
       }
     }
     if (this.mine !== c) return;
-    lan.inCall(true, !!c.cam).catch(() => {});
+    this.phone();
     for (const p of c.peers.values()) this.show(p);
     this.tune();
     if (tell) this.announce();
     this.onchange();
+  },
+
+  // Tells the phone what the call is: with pictures the screen stays on, and the sound comes
+  // from the loudspeaker unless there is a headset, as nobody holds it to their ear.
+  phone(watching = this.mine?.watching) {
+    const c = this.mine;
+    if (!c) return;
+    c.watching = watching;
+    lan.inCall(true, !!c.cam, !!watching).catch(() => {});
+    if (lan.platform !== 'android' || c.loud !== undefined || !(c.cam || watching)) return;
+    c.loud = false;
+    lan.loud(true, true).then((on) => { if (on) { c.loud = true; this.onchange(); } }).catch(() => {});
   },
 
   stopCamera(c) {
@@ -110,7 +120,7 @@ const Calls = {
   },
 
   flip() {
-    if (!this.mine?.cam) return;
+    if (!this.mine?.cam || this.mine.turning) return;
     this.mine.facing = this.mine.facing === 'user' ? 'environment' : 'user';
     return this.camera(true);
   },
@@ -185,6 +195,7 @@ const Calls = {
     if (this.mine?.room === room) {
       this.drop(this.mine.peers.get(id));
       this.mine.peers.delete(id);
+      this.tune();
       // A call between two people ends when one of them hangs up.
       if (room.startsWith('d-')) { this.leave(); this.onnote('The call ended.'); }
     }

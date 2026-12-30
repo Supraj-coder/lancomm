@@ -1,9 +1,15 @@
-# LANComm
+# LANComm and WANComm
 
-Chat, files and voice calls between the computers and phones on one office network. There is no
-server: every copy of the app finds the others and connects to them directly.
+Chat, files, voice and video calls between people's own computers and phones. There is no server: every
+copy of the app finds the others and connects to them directly.
 
-**[Download the latest version](https://github.com/Supraj-coder/lancomm/releases/latest)**: choose the `.apk` for Android, `.exe` for
+- **LANComm** connects the people on one office network. Nobody signs in.
+- **WANComm** connects the people in one [Tailscale](https://tailscale.com) network, wherever they are. Everyone signs in with
+  the email they use for Tailscale. Tailscale itself need not be installed.
+
+They are separate apps made from the same code, and can be installed side by side.
+
+**[Download LANComm](https://github.com/Supraj-coder/lancomm/releases/latest)**, or WANComm from the [list of releases](https://github.com/Supraj-coder/lancomm/releases): choose the `.apk` for Android, `.exe` for
 Windows, `.deb` for Ubuntu or the `.zip` for your Mac.
 
 ## Give it to the office
@@ -20,6 +26,24 @@ This computer's firewall must let others reach that address. Installing the Ubun
 | Android 8+ | `dist/LANComm-*-Android.apk` | Allow installing from the browser; allow notifications, microphone and background use |
 | Ubuntu/Debian | `dist/LANComm-*-Ubuntu.deb` | `sudo apt install ./LANComm-*-Ubuntu.deb` |
 | Mac | `dist/LANComm-*-Mac-*.zip` | System Settings, Privacy & Security, Open Anyway; allow local network access |
+
+## WANComm
+
+1. Install it and open it, press **Sign in with Tailscale**, and sign in in the browser that opens.
+2. Everyone else in the same Tailscale network who does this appears in the list.
+
+- Each installed copy is a device of its own in the Tailscale network, named `wancomm-` and the computer's name. It
+  shows in Tailscale's admin console and can be removed there. A laptop and a phone of one person are two entries.
+- Networks with their own access rules must let members reach each other on TCP 47800 and on UDP.
+- Networks that approve devices by hand must approve each copy. A sign-in runs out when Tailscale's key does (180 days
+  unless changed); the app then asks again, and the conversations stay.
+- Where two devices cannot reach each other directly, Tailscale relays the encrypted traffic, which is slower.
+
+How: `wan/` is a small Go program around Tailscale's own library (tsnet), started beside the desktop app and built into
+the Android one. `src/core/tailnet.js` talks to it over this device's loopback address with a secret made at each start.
+Messages and files use the same links as LANComm, through it. Calls use a relay inside it (TURN on the loopback address) whose
+far side is the device's Tailscale address. Emails are the ones Tailscale vouches for, never what the other side
+claims. Each account on a device has its own identity and conversations.
 
 ## How it works
 
@@ -45,7 +69,7 @@ This computer's firewall must let others reach that address. Installing the Ubun
 - **Files** go straight from a holder to the receiver, resume, and are checked by SHA-256. Up to 25 MB they
   download by themselves; larger ones wait for a click.
 - **Calls** (`src/ui/call.js`): WebRTC straight between everyone in the call, UDP 47810 to 47899 on computers, no
-  outside server. At most 16 people, because each device sends to every other one.
+  outside server. At most 16 people and 8 cameras, because each device sends to every other one.
 - **Android** (`android/`, `src/android/main.js`): the same core on nodejs-mobile, the same window in a WebView, and a
   foreground service that keeps the phone reachable on Wi-Fi.
 
@@ -54,6 +78,7 @@ This computer's firewall must let others reach that address. Installing the Ubun
 - Guest Wi-Fi and access points with client isolation stop devices from reaching each other; no app can cross that.
 - Anyone on the network with the app can join Everyone. Do not use it on a network open to strangers.
 - History is stored unencrypted on each device, and someone with an account on a computer could work out its key.
+- In WANComm, anyone in the same Tailscale network with the app can join Everyone.
 - Phones that use 16 KB memory pages run it only in Android's compatibility mode (nodejs-mobile 18.20.4).
 
 ## Change it and release it
@@ -61,8 +86,8 @@ This computer's firewall must let others reach that address. Installing the Ubun
 1. Make a branch, push it and open a pull request. **Check** runs the core tests and three real copies of the app on
    Linux and Windows.
 2. Merge it when Check is green.
-3. Raise `version` in `package.json` (`npm version minor --no-git-tag-version`), merge that too, then in the Actions tab run
-   **Release**. It builds all five installers, installs and runs the Windows, Mac and Ubuntu ones on those systems, and
+3. Raise `version` (LANComm) or `wancommVersion` (WANComm) in `package.json`, merge that too, then in the Actions tab run
+   **Release** and choose the app. It builds all five installers, installs and runs the Windows, Mac and Ubuntu ones on those systems, and
    publishes them on the Releases page only if all of that passes.
 4. `npm run share -- --latest` hands the new release to the office.
 
@@ -73,9 +98,11 @@ update only when it is signed with that same key, so keep a copy of `~/.config/l
 
 ```bash
 npm install && npm start
+build/wan.sh                      # WANComm's Tailscale program and the tests' private network; needs Go
 npm test                          # the core
 node test/e2e.js [packaged app]   # three real copies, with calls
 npm run build [-- win|mac|linux]  # first: sudo apt install nsis, and build/tools.sh
 build/android.sh [--test]         # needs the Android SDK with NDK 26.1.10909125; HOST=user@computer builds it there
 HOST=... DIR=... SDK=... node test/android-e2e.js   # an emulator beside the desktop app
+COMM_PRODUCT=wan npm start        # any of these with COMM_PRODUCT=wan is for WANComm
 ```

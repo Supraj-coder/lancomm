@@ -56,17 +56,19 @@ const forward = () => adb(`shell 'p=$(pidof ${PKG}); grep -o "webview_devtools_r
 
 // On the private network, whose address both the phone and the desktop can reach.
 let control = '';
+const PORT = 48850; // away from a real LANComm on that computer
 function network() {
   ssh(`cd ${DIR}; setsid nohup ./testnet $(ip -4 route get 1.1.1.1 | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p') > net.log 2>&1 < /dev/null & echo $! > ${DIR}/net.pid`);
   for (let i = 0; i < 20 && !control; i++) { ssh('sleep 0.3'); control = ssh(`head -1 ${DIR}/net.log`).trim(); }
 }
 const useNetwork = () => {
-  if (!wan) return;
-  // The browser's own welcome would stand in front of the sign-in page.
-  adb(`exec-in tee /data/local/tmp/chrome-command-line`, { stdio: 'pipe', input: 'chrome --disable-fre --no-first-run --no-default-browser-check\n' });
-  adb(`shell 'am set-debug-app --persistent com.android.chrome; am force-stop com.android.chrome'`);
+  if (wan) {
+    // The browser's own welcome would stand in front of the sign-in page.
+    adb(`exec-in tee /data/local/tmp/chrome-command-line`, { stdio: 'pipe', input: 'chrome --disable-fre --no-first-run --no-default-browser-check\n' });
+    adb(`shell 'am set-debug-app --persistent com.android.chrome; am force-stop com.android.chrome'`);
+  }
   adb(`shell run-as ${PKG} mkdir -p shared_prefs`);
-  adb(`exec-in run-as ${PKG} tee shared_prefs/app.xml`, { stdio: 'pipe', input: `<map><string name="control">${control}</string><boolean name="asked" value="true"/></map>\n` });
+  adb(`exec-in run-as ${PKG} tee shared_prefs/app.xml`, { stdio: 'pipe', input: `<map><string name="control">${control}</string><int name="port" value="${wan ? 0 : PORT}"/><boolean name="asked" value="true"/></map>\n` });
 };
 async function enter(a, name) {
   if (!wan) return a.run(`$('welcomeName').value = '${name}'; $('welcomeAuto').checked = false; $('welcome').querySelector('button').click();`);
@@ -85,7 +87,7 @@ let last = '';
   useNetwork();
   await sleep(2500); // Android takes the old window away a moment later, and a new one with it
   adb(`shell 'pm grant ${PKG} android.permission.RECORD_AUDIO; pm grant ${PKG} android.permission.POST_NOTIFICATIONS; pm grant ${PKG} android.permission.CAMERA; cmd deviceidle whitelist +${PKG}; logcat -c; am start -n ${MAIN}'`);
-  ssh(`rm -rf ${DIR}/home; mkdir -p ${DIR}/home; cd ${DIR}; COMM_PRODUCT=${wan ? 'wan' : 'lan'} WANCOMM_CONTROL=${control} LANCOMM_QUIET=1 LANCOMM_HOME=${DIR}/home setsid nohup desk/${product.name}-linux-x64/${product.id} --remote-debugging-port=9351 --ozone-platform=headless --disable-gpu --no-sandbox --use-fake-device-for-media-stream --use-fake-ui-for-media-stream > desk.log 2>&1 < /dev/null & echo $! > ${DIR}/desk.pid`);
+  ssh(`rm -rf ${DIR}/home; mkdir -p ${DIR}/home; cd ${DIR}; COMM_PRODUCT=${wan ? 'wan' : 'lan'} WANCOMM_CONTROL=${control} LANCOMM_PORT=${wan ? '' : PORT} LANCOMM_QUIET=1 LANCOMM_HOME=${DIR}/home setsid nohup desk/${product.name}-linux-x64/${product.id} --remote-debugging-port=9351 --ozone-platform=headless --disable-gpu --no-sandbox --use-fake-device-for-media-stream --use-fake-ui-for-media-stream > desk.log 2>&1 < /dev/null & echo $! > ${DIR}/desk.pid`);
   let sock = '';
   await until('the phone app runs', async () => (sock = forward()));
   adb(`forward tcp:9352 localabstract:${sock}`);
@@ -185,6 +187,7 @@ let last = '';
   if (!wan) {
   adb(`uninstall ${PKG}`);
   adb(`install ${DIR}/${product.name}-test.apk`);
+  useNetwork();
   adb(`shell 'pm grant ${PKG} android.permission.RECORD_AUDIO; pm grant ${PKG} android.permission.POST_NOTIFICATIONS; am start -n ${MAIN}'`);
   await until('the app opens after a reinstall', async () => (sock = forward()));
   adb(`forward tcp:9352 localabstract:${sock}`);

@@ -1,26 +1,37 @@
 # Builds every installer, runs the Windows, Mac and Ubuntu ones on their own systems, and
-# publishes them as a GitHub release. Start it from the Actions tab: it releases the version in
-# package.json, so raise that first.
+# publishes them as a GitHub release. Start it from the Actions tab: it releases the
+# version in package.json (version for LANComm, wancommVersion for WANComm), so raise that first.
 name: Release
 on:
   workflow_dispatch:
+    inputs:
+      product:
+        description: Which app
+        type: choice
+        options: [lan, wan]
+        default: lan
 permissions:
   contents: read
 concurrency:
   group: release
+env:
+  COMM_PRODUCT: ${{ inputs.product }}
 jobs:
   version:
     runs-on: ubuntu-24.04
     outputs:
-      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+      name: ${{ steps.v.outputs.name }}
+      id: ${{ steps.v.outputs.id }}
     steps:
       - uses: actions/checkout@v7
       - id: v
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          v=$(node -p "require('./package.json').version")
-          if gh release view "v$v" >/dev/null 2>&1; then echo "::error::v$v is already released. Raise the version in package.json."; exit 1; fi
-          echo "version=$v" >> "$GITHUB_OUTPUT"
+          read -r name v id < <(node -p "const p=require('./src/product');[p.name,p.version,p.id].join(' ')")
+          tag=v$v; [ "$COMM_PRODUCT" = lan ] || tag=$id-v$v
+          if gh release view "$tag" >/dev/null 2>&1; then echo "::error::$tag is already released. Raise the version in package.json."; exit 1; fi
+          printf 'tag=%s\nname=%s\nid=%s\n' "$tag" "$name" "$id" >> "$GITHUB_OUTPUT"
 
   desktop:
     needs: version
@@ -38,6 +49,11 @@ jobs:
         run: sudo apt-get install -yq nsis || (sudo apt-get update -q && sudo apt-get install -yq nsis)
       - if: matrix.system == 'mac'
         run: build/tools.sh
+      - if: inputs.product == 'wan'
+        uses: actions/setup-go@v7
+        with: { go-version-file: wan/go.mod, cache-dependency-path: wan/go.sum }
+      - if: inputs.product == 'wan'
+        run: build/wan.sh ${{ matrix.system == 'win' && 'win32-x64' || matrix.system == 'mac' && 'darwin-arm64 darwin-x64' || 'linux-x64' }}
       - run: npm run build -- ${{ matrix.system }}
       - uses: actions/upload-artifact@v7
         with: { name: "desktop-${{ matrix.system }}", path: dist/, compression-level: 0 }
@@ -55,6 +71,9 @@ jobs:
         with: { node-version: 24, cache: npm }
       - uses: actions/setup-java@v6
         with: { distribution: temurin, java-version: 21 }
+      - if: inputs.product == 'wan'
+        uses: actions/setup-go@v7
+        with: { go-version-file: wan/go.mod, cache-dependency-path: wan/go.sum }
       - run: npm ci
       - run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0" "ndk;26.1.10909125" > /dev/null
       - name: Put the signing key in place
@@ -70,45 +89,64 @@ jobs:
         with: { name: android, path: dist/, compression-level: 0 }
 
   windows:
-    needs: desktop
+    needs: [version, desktop]
     runs-on: windows-latest
     timeout-minutes: 20
+    env: { NAME: "${{ needs.version.outputs.name }}" }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with: { node-version: 24 }
       - uses: actions/download-artifact@v8
         with: { name: desktop-win, path: dist }
+      - if: inputs.product == 'wan'
+        uses: actions/setup-go@v7
+        with: { go-version-file: wan/go.mod, cache-dependency-path: wan/go.sum }
+      - if: inputs.product == 'wan'
+        shell: bash
+        run: build/wan.sh testnet
       - name: Install it
         shell: pwsh
         run: |
           $p = Start-Process -Wait -PassThru (Get-Item dist/*Windows.exe).FullName '/S'
           if ($p.ExitCode) { throw "the installer ended with $($p.ExitCode)" }
-          netsh advfirewall firewall show rule name=LANComm
+          netsh advfirewall firewall show rule name=$env:NAME
           if ($LASTEXITCODE) { throw 'no firewall rule' }
-      - run: node test/e2e.js "C:\Program Files\LANComm\LANComm.exe"
+          # Windows drops the notifications of an app whose shortcut has no id.
+          $want = 'in.' + $env:NAME.ToLower() + '.app'
+          $lnk = (New-Object -ComObject Shell.Application).NameSpace([Environment]::GetFolderPath('CommonPrograms')).ParseName("$env:NAME.lnk")
+          $id = $lnk.ExtendedProperty('System.AppUserModel.ID')
+          if ($id -ne $want) { throw "the shortcut's id is '$id', not $want" }
+      - run: node test/e2e.js "C:\Program Files\${{ needs.version.outputs.name }}\${{ needs.version.outputs.name }}.exe"
       - name: Uninstall it
         shell: pwsh
         run: |
-          Start-Process -Wait 'C:\Program Files\LANComm\Uninstall.exe' '/S'
-          for ($i = 0; $i -lt 30 -and (Test-Path 'C:\Program Files\LANComm\LANComm.exe'); $i++) { Start-Sleep 1 }
-          if (Test-Path 'C:\Program Files\LANComm\LANComm.exe') { throw 'still installed' }
+          $exe = "C:\Program Files\$env:NAME\$env:NAME.exe"
+          Start-Process -Wait "C:\Program Files\$env:NAME\Uninstall.exe" '/S'
+          for ($i = 0; $i -lt 30 -and (Test-Path $exe); $i++) { Start-Sleep 1 }
+          if (Test-Path $exe) { throw 'still installed' }
 
   mac:
-    needs: desktop
+    needs: [version, desktop]
     runs-on: macos-latest
     timeout-minutes: 20
+    env: { NAME: "${{ needs.version.outputs.name }}" }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with: { node-version: 24 }
       - uses: actions/download-artifact@v8
         with: { name: desktop-mac, path: dist }
-      - run: unzip -q dist/*Mac-Apple-silicon.zip -d app && codesign --verify --deep --strict app/LANComm.app
-      - run: node test/e2e.js "$PWD/app/LANComm.app/Contents/MacOS/LANComm"
+      - run: unzip -q dist/*Mac-Apple-silicon.zip -d app && codesign --verify --deep --strict "app/$NAME.app"
+      - if: inputs.product == 'wan'
+        uses: actions/setup-go@v7
+        with: { go-version-file: wan/go.mod, cache-dependency-path: wan/go.sum }
+      - if: inputs.product == 'wan'
+        run: build/wan.sh testnet
+      - run: node test/e2e.js "$PWD/app/$NAME.app/Contents/MacOS/$NAME"
 
   ubuntu:
-    needs: desktop
+    needs: [version, desktop]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -118,8 +156,13 @@ jobs:
       - uses: actions/download-artifact@v8
         with: { name: desktop-linux, path: dist }
       - run: sudo apt-get install -yq ./dist/*Ubuntu.deb || (sudo apt-get update -q && sudo apt-get install -yq ./dist/*Ubuntu.deb)
+      - if: inputs.product == 'wan'
+        uses: actions/setup-go@v7
+        with: { go-version-file: wan/go.mod, cache-dependency-path: wan/go.sum }
+      - if: inputs.product == 'wan'
+        run: build/wan.sh testnet
       - name: Run it
-        run: xvfb-run -a node test/e2e.js /opt/LANComm/lancomm
+        run: xvfb-run -a node test/e2e.js /opt/${{ needs.version.outputs.name }}/${{ needs.version.outputs.id }}
         env: { E2E_DISPLAY: 1 }
 
   publish:
@@ -132,5 +175,6 @@ jobs:
         with: { path: dist, merge-multiple: true }
       - env:
           GH_TOKEN: ${{ github.token }}
-          V: v${{ needs.version.outputs.version }}
-        run: gh release create "$V" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "LANComm $V" --generate-notes
+          V: ${{ needs.version.outputs.tag }}
+          NAME: ${{ needs.version.outputs.name }}
+        run: gh release create "$V" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$NAME ${V##*v}" --generate-notes --latest=${{ inputs.product == 'lan' }} # LANComm's download link is the latest one

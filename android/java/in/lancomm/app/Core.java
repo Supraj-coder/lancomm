@@ -68,6 +68,7 @@ final class Core {
     JSONObject opts = new JSONObject().put("socket", sock.getPath()).put("dir", new File(files, "data").getPath())
         .put("downloads", downloads.getPath()).put("host", Build.MODEL)
         .put("net", Network.now(ctx)).put("control", ctx.getSharedPreferences("app", 0).getString("control", ""))
+        .put("port", ctx.getSharedPreferences("app", 0).getInt("port", 0)) // both are only ever set by the tests
         .put("device", Settings.Secure.getString(ctx.getContentResolver(), Settings.Secure.ANDROID_ID));
     Thread node = new Thread(null, () -> {
       int code = startNode(new String[] {"node", js.getPath(), opts.toString()});

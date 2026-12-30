@@ -19,7 +19,7 @@ const launcher = (packaged) => (settings, ended) => {
 function deviceLogin() {
   const places = { darwin: ['tailscale', '/Applications/Tailscale.app/Contents/MacOS/Tailscale'], win32: ['C:\\Program Files\\Tailscale\\tailscale.exe'] }[process.platform] || ['tailscale'];
   const ask = (cmd) => new Promise((resolve) => {
-    execFile(cmd, ['status', '--json', '--peers=false'], { timeout: 5000, windowsHide: true, maxBuffer: 8 << 20 }, (e, out) => {
+    execFile(cmd, ['status', '--json', '--peers=false'], { timeout: 5000, env: { ...process.env, TAILSCALE_BE_CLI: '1' }, windowsHide: true, maxBuffer: 8 << 20 }, (e, out) => {
       try { const s = JSON.parse(out); resolve(s.BackendState === 'Running' && !s.Self.Tags?.length ? s.User[s.Self.UserID].LoginName : ''); } catch { resolve(''); }
     });
   });

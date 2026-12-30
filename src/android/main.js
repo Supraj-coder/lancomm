@@ -17,6 +17,7 @@ process.on('unhandledRejection', (e) => console.error('unhandled', e));
 // library, and tells what it knows of the phone's network.
 const session = new Session({
   dir: opts.dir, device: opts.device ? `android:${opts.device}` : null, downloads: opts.downloads, host: opts.host, platform: 'Android',
+  ...(opts.port ? { udpPort: opts.port, tcpPorts: Array.from({ length: 9 }, (_, i) => opts.port + i) } : {}),
   tailnet: { control: opts.control, launch: (settings) => { tell({ wan: settings }); return () => {}; } },
 });
 if (session.net) session.net.net = opts.net;
@@ -33,10 +34,16 @@ const actions = {
 const ringing = new Map(); // room -> the session last rung for
 let last = null; // the call whose notice is up
 session.on('node', (node) => {
-  surface.events(node, (...event) => tell({ event }));
+  const on = () => session.node === node; // one that was signed out may still be finishing something
+  surface.events(node, (...event) => { if (on()) tell({ event }); });
   node.on('news', (m, count) => {
+    if (!on()) return;
     // A call that is ringing right now has its own notice.
-    if (m.kind !== 'call' || Date.now() - m.ts > 60000) tell({ notify: surface.notice(node, m, count) });
+    if (m.kind !== 'call' || Date.now() - m.ts > 60000) {
+      const notify = surface.notice(node, m, count);
+      tell({ notify });
+      tell({ event: ['banner', { ...notify, focused: true }] }); // for when the app is open
+    }
   });
   node.on('signal', (from, d) => {
     if (d.k === 'in' && d.ring && ringing.get(d.room) !== d.session) {

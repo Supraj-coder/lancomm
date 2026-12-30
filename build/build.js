@@ -38,7 +38,7 @@ async function win(packager) {
   const [dir] = await packager({ ...base, ...link('win32-x64'), tmpdir: path.join(cache, 'tmp-win'), platform: 'win32', arch: 'x64', icon: path.join(look, 'icon.ico'), win32metadata: { CompanyName: NAME, FileDescription: NAME } });
   const local = path.join(cache, 'nsis/root/usr');
   const nsis = fs.existsSync(local) ? local : '/usr'; // apt install nsis
-  run(path.join(nsis, 'bin/makensis'), ['-V2', `-DVERSION=${version}`, `-DSRC=${dir}`, `-DICON=${path.join(look, 'icon.ico')}`, `-DNAME=${NAME}`, ...(wan ? ['-DLINK=wancomm-link.exe'] : []),
+  run(path.join(nsis, 'bin/makensis'), ['-V2', `-DVERSION=${version}`, `-DSRC=${dir}`, `-DICON=${path.join(look, 'icon.ico')}`, `-DNAME=${NAME}`, `-DID=${appId}`, ...(wan ? ['-DLINK=wancomm-link.exe'] : []),
     `-DOUT=${path.join(dist, `${NAME}-${version}-Windows.exe`)}`, path.join(__dirname, 'windows.nsi')], { env: { ...process.env, NSISDIR: path.join(nsis, 'share/nsis') } });
 }
 

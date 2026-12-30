@@ -153,7 +153,7 @@ test('the same device is the same person after a reinstall', async (t) => {
 });
 
 test('two devices with one identity: one of them takes a new one', async (t) => {
-  const udpPort = 40000 + Math.floor(Math.random() * 9000);
+  const udpPort = 20000 + Math.floor(Math.random() * 9000);
   const [a, b] = await Promise.all(['A', 'B'].map((n) => person(t, n, { device: 'copied-disk', discovery: true, sweep: false, udpPort })));
   assert.equal(a.me.id, b.me.id);
   await until(() => a.me.id !== b.me.id && a.links.has(b.me.id) && b.links.has(a.me.id), 20000);
@@ -764,7 +764,7 @@ test('call signals reach the room only', async (t) => {
 });
 
 test('two copies find each other by multicast', async (t) => {
-  const udpPort = 40000 + Math.floor(Math.random() * 9000);
+  const udpPort = 20000 + Math.floor(Math.random() * 9000);
   const a = await person(t, 'A', { discovery: true, sweep: false, udpPort });
   const b = await person(t, 'B', { discovery: true, sweep: false, udpPort });
   await until(() => a.links.has(b.me.id) && b.links.has(a.me.id), 12000);

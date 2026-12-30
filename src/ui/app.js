@@ -44,6 +44,7 @@ let rows = [];
 let oldest = false;
 let editing = null;
 const drafts = {};
+const pending = {}; // room -> files added to the message being written there
 
 const person = (id) => view.people.find((p) => p.id === id);
 const nameOf = (id) => (id === view.me.id ? view.me.name : person(id)?.name || rows.find((r) => r.from === id)?.name || 'Someone');
@@ -132,9 +133,10 @@ function drawHead() {
       : words().all;
   $('roomSub').title = $('roomSub').textContent;
   $('editGroup').hidden = !g?.mine;
-  const active = !g || g.active;
+  const never = !!p?.id.startsWith('at-'); // seen, but not once connected to
+  const active = (!g || g.active) && !never;
   $('composer').hidden = !active;
-    $('removeBtn').hidden = !g && !p && !rows.length;
+  $('removeBtn').hidden = never || (!g && !p && !rows.length);
   const here = Calls.mine?.room === room;
   const others = Calls.inRoom(room).length;
   $('callBtn').hidden = here || !active;
@@ -158,6 +160,8 @@ function drawStage() {
     for (const [id, p] of c.peers) if (here?.get(id)?.cam && p.picture && p.state === 'connected') wanted.set(id, p.picture);
     if (c.picture) wanted.set(view.me.id, c.picture);
   }
+  const others = [...wanted.keys()].filter((id) => id !== view.me.id).length;
+  stage.dataset.count = others === 1 ? 1 : wanted.size;
   for (const f of [...stage.children]) if (!wanted.has(f.dataset.id)) f.remove();
   for (const [id, picture] of wanted) {
     let f = [...stage.children].find((x) => x.dataset.id === id);
@@ -169,12 +173,14 @@ function drawStage() {
     const v = f.firstChild;
     if (v.srcObject !== picture) { v.srcObject = picture; v.play().catch(() => {}); }
     f.classList.toggle('me', id === view.me.id);
+    f.classList.toggle('corner', id === view.me.id && others === 1);
     f.classList.toggle('mirror', id === view.me.id && c.facing === 'user');
     f.lastChild.textContent = id === view.me.id ? 'You' : nameOf(id);
   }
   drawStage.any = wanted.size > 0;
+  const watching = !!c && [...c.peers].some(([id, p]) => here?.get(id)?.cam && p.picture && p.state === 'connected');
+  if (c && watching !== !!c.watching) Calls.phone(watching);
   stage.hidden = !wanted.size || c.chat;
-  stage.dataset.count = [...wanted.keys()].filter((id) => id !== view.me.id).length;
   document.body.classList.toggle('watching', !stage.hidden);
 }
 
@@ -296,6 +302,8 @@ async function openRoom(id, keepList = false) {
   room = id;
   $('text').value = drafts[id] || '';
   grow();
+  drawFiles();
+  if (hideBanner.room === id) hideBanner();
   const page = await lan.page(id);
   if (room !== id) return;
   rows = page;
@@ -336,6 +344,9 @@ async function refresh() {
     await openRoom('everyone', inList());
     return;
   }
+  // Someone who could not be reached has now been, or is gone.
+  const was = before?.people.find((p) => p.room === room && p.id.startsWith('at-'));
+  if (was && !dmPerson(room)) return openRoom(view.people.find((p) => p.ip === was.ip)?.room || 'everyone', inList());
   const other = Calls.mine && dmPerson(Calls.mine.room);
   if (apart(other)) { Calls.closed(other.room); toast('The call ended.'); }
   const inCall = Calls.mine && group(Calls.mine.room);
@@ -415,35 +426,76 @@ $('text').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComp
 $('composer').onsubmit = async (e) => {
   e.preventDefault();
   const text = $('text').value;
-  if (!text.trim()) return;
+  const files = pending[room] || [];
+  if (!text.trim() && !files.length) return;
   near = true;
   // Cleared first: a second Enter must not send it twice, nor a slow send wipe what comes next.
   const id = room;
   $('text').value = '';
+  delete pending[id];
   grow();
+  drawFiles();
   try {
-    await lan.sendText(id, text);
+    if (text.trim()) await lan.sendText(id, text);
   } catch (err) {
     toast(err.message);
     if (room !== id) drafts[id] ||= text;
     else if (!$('text').value) { $('text').value = text; grow(); }
+    if (files.length) addFiles(id, files);
+    return;
   }
+  if (files.length) await sendAll(id, files);
 };
-async function sending(promise) {
-  near = true;
-  $('attach').disabled = true;
-  $('attach').title = 'Preparing the files';
-  await attempt(promise);
-  $('attach').disabled = false;
-  $('attach').title = 'Attach files';
+// Files wait above the message box until the message is sent, each { name, size, file or path }.
+function addFiles(id, items) {
+  pending[id] = [...(pending[id] || []), ...items];
+  if (room !== id) return;
+  drawFiles();
+  if (lan.platform !== 'android') $('text').focus();
 }
-$('attach').onclick = () => sending(lan.pickFiles(room));
+const fromFiles = (files) => files.map((file) => ({ file, name: file.name, size: file.size }));
+function drawFiles() {
+  const list = pending[room] || [];
+  $('files').hidden = !list.length || $('composer').hidden;
+  $('files').querySelectorAll('img').forEach((i) => URL.revokeObjectURL(i.src));
+  $('files').replaceChildren(...list.map((x) => el('div', { className: 'waiting' },
+    x.file?.type.startsWith('image/') ? el('img', { src: URL.createObjectURL(x.file), alt: '' }) : el('span', { className: 'paper' }, icon('file')),
+    el('div', {}, el('b', { textContent: x.name }), el('small', { textContent: size(x.size) })),
+    el('button', { type: 'button', textContent: '×', title: 'Do not send this', ariaLabel: `Do not send ${x.name}`, onclick: () => {
+      pending[room] = list.filter((y) => y !== x);
+      if (x.path) lan.unpick(x.path).catch(() => {});
+      drawFiles();
+    } }))));
+}
+async function sendAll(id, files) {
+  sendAll.busy = (sendAll.busy || 0) + 1;
+  $('attach').title = 'Preparing the files';
+  $('attach').classList.add('busy');
+  const failed = [];
+  for (const x of files) {
+    try { await (x.path ? lan.sendPaths(id, [x.path]) : lan.sendFiles(id, [x.file])); } catch (e) { failed.push(x); toast(e.message); }
+  }
+  if (failed.length) addFiles(id, failed);
+  if (--sendAll.busy) return;
+  $('attach').title = 'Attach files';
+  $('attach').classList.remove('busy');
+}
+$('attach').onclick = async () => {
+  const id = room;
+  if (lan.platform === 'android') {
+    const picked = await lan.pickFiles().catch((e) => toast(e.message));
+    if (picked?.length) addFiles(id, picked);
+    return;
+  }
+  const input = el('input', { type: 'file', multiple: true, onchange: () => addFiles(id, fromFiles([...input.files])) });
+  input.click();
+};
 $('text').onpaste = (e) => {
   const files = [...e.clipboardData.files];
   if (!files.length) return;
   e.preventDefault();
-  const id = room;
-  sending((async () => { for (const f of files) await lan.sendBytes(id, f.name === 'image.png' ? `Screenshot ${new Date().toLocaleString('sv').replace(/:/g, '.')}.png` : f.name, new Uint8Array(await f.arrayBuffer())); })());
+  const now = new Date().toLocaleString('sv').replace(/:/g, '.');
+  addFiles(room, fromFiles(files.map((f) => (f.name === 'image.png' ? new File([f], `Screenshot ${now}.png`, { type: f.type }) : f))));
 };
 let drags = 0;
 const canDrop = (e) => [...e.dataTransfer.types].includes('Files') && !$('composer').hidden;
@@ -454,7 +506,7 @@ document.ondrop = (e) => {
   e.preventDefault();
   drags = 0;
   $('drop').hidden = true;
-  if (canDrop(e) && e.dataTransfer.files.length) sending(lan.sendFiles(room, [...e.dataTransfer.files]));
+  if (canDrop(e) && e.dataTransfer.files.length) addFiles(room, fromFiles([...e.dataTransfer.files]));
 };
 
 // ---- calls ----
@@ -556,6 +608,35 @@ $('welcome').onclose = async () => {
 };
 $('search').oninput = drawSidebar;
 
+// ---- a message somewhere else in the app ----
+
+function ping() {
+  const ctx = new AudioContext();
+  const o = ctx.createOscillator();
+  const g = ctx.createGain();
+  o.frequency.setValueAtTime(660, 0);
+  o.frequency.setValueAtTime(880, ctx.currentTime + 0.09);
+  g.gain.setValueAtTime(0.08, ctx.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.3);
+  o.connect(g).connect(ctx.destination);
+  o.onended = () => ctx.close();
+  o.start();
+  o.stop(ctx.currentTime + 0.3);
+}
+function hideBanner() { clearTimeout(hideBanner.timer); $('banner').hidden = true; hideBanner.room = null; }
+function banner(n) {
+  if (!n.focused) { if (n.sound) ping(); return; } // the system shows it, on Linux without a sound
+  const open = lan.platform === 'android' ? !window.away && !document.hidden : n.focused;
+  if (!open || (n.room === room && near && !inList())) return;
+  clearTimeout(hideBanner.timer);
+  hideBanner.room = n.room;
+  hideBanner.timer = setTimeout(hideBanner, 7000);
+  $('banner').replaceChildren(roomFace(n.room), el('span', {}, el('b', { textContent: n.title }), el('small', { textContent: n.body })));
+  $('banner').hidden = false;
+  $('banner').onclick = () => { hideBanner(); openRoom(n.room); };
+  ping();
+}
+
 // ---- signing in ----
 
 let connectedAt = Date.now();
@@ -628,10 +709,11 @@ async function redraw() {
 }
 
 lan.on(async (type, a, b) => {
-  if (type === 'reset') return location.reload();
+  if (type === 'reset') { Calls.leave(); return location.reload(); }
   if (type === 'link') { link = await lan.link(); drawLink(); return; }
   if (!view) return type === 'problem' || type === 'toast' ? toast(a) : undefined;
   if (type === 'change') return refresh();
+  if (type === 'banner') return banner(a);
   if (type === 'focus') return seen();
   if (type === 'toast') return toast(a);
   if (type === 'goto') return openRoom(a);

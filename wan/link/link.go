@@ -81,6 +81,7 @@ type State struct {
 	T       string `json:"t"`
 	State   string `json:"state"`
 	URL     string `json:"url,omitempty"`
+	Up      bool   `json:"up"` // Tailscale itself can be reached right now
 	IP      string `json:"ip,omitempty"`
 	Tailnet string `json:"tailnet,omitempty"`
 	Expires int64  `json:"expires,omitempty"` // when Tailscale will ask to sign in again
@@ -418,7 +419,11 @@ func (l *link) watch(ctx context.Context) {
 		for ctx.Err() == nil {
 			w, err := l.lc.WatchIPNBus(ctx, ipn.NotifyInitialState|ipn.NotifyPeerChanges|ipn.NotifyNoNetMap)
 			for err == nil {
-				if _, err = w.Next(); err == nil {
+				var n ipn.Notify
+				if n, err = w.Next(); err == nil {
+					if n.ErrMessage != nil {
+						l.say(map[string]any{"t": "notice", "text": *n.ErrMessage})
+					}
 					select {
 					case kick <- struct{}{}:
 					default:
@@ -467,7 +472,7 @@ func (l *link) report(st *ipnstate.Status) State {
 		return ""
 	}
 	if st.Self != nil && st.BackendState == "Running" {
-		s.Who, s.IP = who(st.Self), ip4(st.Self)
+		s.Who, s.IP, s.Up = who(st.Self), ip4(st.Self), st.Self.Online
 		if st.Self.KeyExpiry != nil {
 			s.Expires = st.Self.KeyExpiry.UnixMilli()
 		}

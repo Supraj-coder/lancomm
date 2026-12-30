@@ -122,8 +122,24 @@ const pictures = (a) => a.run(`let out = []; for (const [id, p] of Calls.mine?.p
   await until('and read once it is opened', receipt(a, 'Read'));
   assert.ok(!(await sees(c, 'is shown as text')()));
 
+  // What is pasted waits for Send, can be taken back, and goes with the text.
+  const paste = (names) => a.run(`const d = new DataTransfer(); for (const n of ${JSON.stringify(names)}) d.items.add(new File(['words in ' + n], n, { type: 'text/plain' })); $('text').dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }));`);
+  await paste(['keep.txt', 'drop.txt']);
+  await sleep(700);
+  assert.equal(await a.run(`return document.querySelectorAll('#files .waiting').length + ' ' + rows.some((r) => r.file)`), '2 false', 'pasted files wait');
+  await a.shot('waiting.png');
+  await a.run(`document.querySelectorAll('#files button')[1].click(); $('text').value = 'With a file'; $('text').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))`);
+  await until('Enter sends the pasted file', () => b.run(`return rows.some((r) => r.file?.name === 'keep.txt' && r.file.state === 'here') && $('log').textContent.includes('With a file')`));
+  assert.equal(await a.run(`return $('files').hidden + ' ' + rows.some((r) => r.file?.name === 'drop.txt')`), 'true false', 'and only that one');
   await a.run(`await lan.sendBytes(room, 'chart.png', Uint8Array.from(atob('${fs.readFileSync(path.join(root, 'src/ui/icon.png')).toString('base64')}'), (c) => c.charCodeAt(0)))`);
   await until('a picture arrives and is shown', () => b.run(`const i = document.querySelector('#log img'); return !!i && i.naturalWidth > 0`));
+
+  // News from a conversation that is not open shows on top, and leads there.
+  await b.run(`await openRoom('everyone'); banner({ room: ${JSON.stringify(await b.run("return view.people.find((p) => p.name === 'Asha').room"))}, title: 'Asha', body: 'over here', focused: true })`);
+  assert.equal(await b.run(`return $('banner').hidden + ' ' + $('banner').textContent.includes('over here')`), 'false true');
+  await b.shot('banner.png');
+  await b.run(`$('banner').click(); await new Promise((r) => setTimeout(r, 400))`);
+  assert.equal(await b.run(`return $('banner').hidden + ' ' + roomName(room)`), 'true Asha');
 
   await a.run(`await lan.saveGroup({ name: 'Design', members: view.people.filter((p) => ['Bilal','Chitra'].includes(p.name)).map((p) => p.id) })`);
   await until('the group reaches Chitra', () => c.run(`return view.groups.some((g) => g.name === 'Design')`));
@@ -198,7 +214,7 @@ const pictures = (a) => a.run(`let out = []; for (const [id, p] of Calls.mine?.p
   await until('pressing Enter twice sends once', sees(a, 'only once'));
   await sleep(300);
   assert.deepEqual(await a.run(`return [rows.filter((r) => r.text === 'only once').length, $('text').value]`), [1, 'the next one']);
-  await a.run(`$('text').value = ''; await sending(Promise.resolve())`);
+  await a.run(`$('text').value = ''; await sendAll(room, [])`);
   assert.ok(await a.run(`return !!$('attach').querySelector('svg')`), 'the attach button keeps its icon');
   await goTo(a, 'Everyone');
   const began = Date.now();

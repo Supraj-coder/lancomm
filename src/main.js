@@ -24,7 +24,7 @@ const IMAGE = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg'
 // from here. For any other, its folder is shown.
 const OPENS = /\.(png|jpe?g|gif|webp|bmp|tiff?|heic|avif|pdf|txt|md|csv|log|json|docx|xlsx|pptx|odt|ods|odp|rtf|mp3|wav|m4a|aac|ogg|opus|flac|mp4|m4v|mov|mkv|avi|webm|zip|7z|rar)$/i;
 
-let win, tray, session_, node, quitting = false;
+let win, tray, session_, quitting = false;
 protocol.registerSchemesAsPrivileged([{ scheme: 'lanfile', privileges: { standard: true, secure: true } }]);
 
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -60,16 +60,16 @@ async function start() {
     tailnet: { control: process.env.WANCOMM_CONTROL, launch: launcher(app.isPackaged) },
   });
   session_.on('node', (n) => {
-    node = n;
-    surface.events(n, send);
-    n.on('news', notify);
+    // One that was signed out may still be finishing something.
+    surface.events(n, (...a) => { if (session_.node === n) send(...a); });
+    n.on('news', (...a) => { if (session_.node === n) notify(...a); });
   });
   for (const e of ['link', 'reset', 'problem']) session_.on(e, (...a) => send(e, ...a));
   session_.on('signed-in', show); // back from the browser
 
   protocol.handle('lanfile', (req) => {
     const id = new URL(req.url).hostname;
-    const file = node?.state.files[id];
+    const file = session_.node?.state.files[id];
     const type = file && IMAGE[path.extname(file).toLowerCase()];
     if (!type) return new Response('', { status: 404 });
     return net.fetch(pathToFileURL(file).href).then((r) => new Response(r.body, { headers: { 'content-type': type } }));
@@ -115,19 +115,22 @@ async function start() {
   } catch { /* no tray on this desktop: opening the app again brings the window back */ }
 
   await win.loadURL(PAGE);
-  if (!process.argv.includes('--hidden') || !node?.state.name) win.show();
+  if (!process.argv.includes('--hidden') || !session_.node?.state.name) win.show();
 }
 
 function send(...args) { if (win && !win.isDestroyed()) win.webContents.send('lan', ...args); }
 
 const notices = new Map(); // room -> its last notice, which a newer one replaces
 function notify(m, count) {
-  if (win.isFocused()) return;
-  if (process.env.LANCOMM_HOME && !process.env.E2E_DISPLAY) return; // a test on someone's own computer
   // A call that is ringing right now has its own notice.
   if (m.kind === 'call' && Date.now() - m.ts < 60000) return;
-  const { title, body } = surface.notice(node, m, count);
+  const { title, body } = surface.notice(session_.node, m, count);
+  // Someone who is looking at the app is told inside it.
+  send('banner', { room: m.room, title, body, focused: win.isFocused(), sound: process.platform === 'linux' });
+  if (win.isFocused()) return;
+  if (process.env.LANCOMM_HOME && !process.env.E2E_DISPLAY) return; // a test on someone's own computer
   const n = new Notification({ title, body, icon: ICON });
+  n.on('failed', (e, why) => console.error('notification', why));
   n.on('click', () => { show(); send('goto', m.room); });
   notices.get(m.room)?.close();
   notices.set(m.room, n);
@@ -138,19 +141,15 @@ function notify(m, count) {
 const autostartFile = () => path.join(app.getPath('appData'), 'autostart', `${product.id}.desktop`);
 
 const actions = {
-  sendBytes: async (room, name, bytes) => { await node.sendBytes(room, String(name), Buffer.from(bytes)); },
-  pickFiles: async (room) => {
-    const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'] });
-    await actions.sendPaths(room, r.filePaths);
-  },
+  sendBytes: async (room, name, bytes) => { await session_.node.sendBytes(room, String(name), Buffer.from(bytes)); },
   open: async (id) => {
-    const file = node.state.files[id];
+    const file = session_.node.state.files[id];
     if (!file || !fs.existsSync(file)) throw new Error('This file is no longer on this computer.');
     if (!OPENS.test(file)) return shell.showItemInFolder(file);
     const problem = await shell.openPath(file);
     if (problem) shell.showItemInFolder(file);
   },
-  reveal: (id) => { if (node.state.files[id]) shell.showItemInFolder(node.state.files[id]); },
+  reveal: (id) => { if (session_.node.state.files[id]) shell.showItemInFolder(session_.node.state.files[id]); },
   badge: (n) => { app.setBadgeCount(n); tray?.setToolTip(n ? `${product.name}: ${n} unread` : product.name); },
   attention: (title, body) => {
     show();

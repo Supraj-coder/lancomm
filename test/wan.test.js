@@ -186,4 +186,18 @@ test('when Tailscale wants a new sign-in the conversations stay, and one sign-in
   assert.ok(id && a.node);
 });
 
+test('when this device has no way out, that is said, and nobody else is blamed for it', async (t) => {
+  const [a, b] = await Promise.all(['m', 'n'].map((d) => person(t, d)));
+  await until(() => sees(a, b));
+  assert.equal(a.asks.link().state, 'Running');
+  (await netOf(t)).stop();
+  b.stop();
+  await until(() => a.asks.link().state === 'Offline', 'the loss is noticed');
+  await until(() => sees(a, b, 'offline'), 'they are away', 40000);
+  a.node.heard.clear();
+  a.node._reach();
+  assert.equal(a.node.heard.size, 0);
+  assert.equal(a.resets, 1);
+});
+
 });

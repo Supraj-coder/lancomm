@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' lanfile:; media-src 'self' blob: mediastream:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: lanfile:; media-src 'self' blob: mediastream:">
 <title></title>
 <link rel="stylesheet" href="style.css">
 </head>
@@ -46,13 +46,15 @@
   <section id="callBar" hidden></section>
   <section id="notice" hidden></section>
   <ol id="log"></ol>
+  <div id="files" aria-label="Files to send" hidden></div>
   <form id="composer">
     <button type="button" id="attach" class="round" title="Attach files" aria-label="Attach files"><svg class="icon" aria-hidden="true"><use href="#i-clip"/></svg></button>
     <textarea id="text" rows="1" placeholder="Write a message" aria-label="Message"></textarea>
     <button class="primary round" title="Send" aria-label="Send"><svg class="icon" aria-hidden="true"><use href="#i-send"/></svg></button>
   </form>
-  <div id="drop" hidden>Drop files to send them here</div>
+  <div id="drop" hidden>Drop files here to add them to your message</div>
 </main>
+<button id="banner" type="button" hidden></button>
 <div id="toast" role="status" hidden></div>
 <div id="ring" role="alertdialog" aria-label="Incoming call" hidden>
   <span id="ringFace"></span>

@@ -2,6 +2,7 @@
   "name": "lancomm",
   "productName": "LANComm",
   "version": "1.2.0",
+  "wancommVersion": "1.0.0",
   "description": "Chat, files and calls between people's own devices, with no server",
   "main": "src/main.js",
   "private": true,

@@ -161,9 +161,10 @@ class Node extends EventEmitter {
     const now = Date.now();
     for (const p of this.net.state.peers) {
       if (!p.online || linked.has(p.ip)) continue;
+      this.dial(p.ip, this.port);
+      if (!this.net.state.up) continue; // it is this device that cannot reach anyone
       const id = Object.keys(this.state.people).find((x) => this.state.people[x].ip === p.ip) || `at-${p.ip}`;
       this.heard.set(id, { since: this.heard.get(id)?.since || now, last: now, ip: p.ip, name: p.name, email: p.login });
-      this.dial(p.ip, this.port);
     }
   }
 
@@ -966,12 +967,14 @@ class Node extends EventEmitter {
 
   view() {
     const now = Date.now();
+    // Tailscale takes a while to notice that a device has gone to sleep.
+    const patience = this.net ? 180000 : 15000;
     const people = Object.entries(this.state.people).map(([id, p]) => {
       const h = this.heard.get(id);
-      return { id, ...p, removed: !!this.state.removed[id], removedBy: !!this.state.removedBy[id], status: this.links.has(id) ? 'online' : h && now - h.since > 15000 ? 'blocked' : 'offline', room: dmRoom(this.me.id, id) };
+      return { id, ...p, removed: !!this.state.removed[id], removedBy: !!this.state.removedBy[id], status: this.links.has(id) ? 'online' : h && now - h.since > patience ? 'blocked' : 'offline', room: dmRoom(this.me.id, id) };
     });
     for (const [id, h] of this.heard) {
-      if (!this.state.people[id] && !this._apart(id) && now - h.since > 15000) people.push({ id, name: h.name || h.ip, email: h.email, host: '', ip: h.ip, status: 'blocked', room: dmRoom(this.me.id, id) });
+      if (!this.state.people[id] && !this._apart(id) && now - h.since > patience) people.push({ id, name: h.name || h.ip, email: h.email, host: '', ip: h.ip, status: 'blocked', room: dmRoom(this.me.id, id) });
     }
     const rooms = {};
     for (const room of [EVERYONE, ...this.store.byRoom.keys(), ...Object.keys(this.state.groups)]) {

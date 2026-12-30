@@ -30,6 +30,10 @@ class Session extends EventEmitter {
     if (!product.wan) return this._open(this.dir, this.device);
     this.net.on('state', (s) => this._heard(s));
     this.net.on('problem', (text) => console.error('tailscale:', text));
+    const said = new Set();
+    this.net.on('notice', (text) => { if (!said.has(text)) { said.add(text); this.emit('problem', `Tailscale: ${text}`); } });
+    // Signed out while there was no connection: Tailscale is told once there is one.
+    this.timer = setInterval(() => { if (this.account.out && ['Running', 'Stopped'].includes(this.net.state.state)) this.net.signOut(); }, 30000);
     // What was said before can be read, and written on, before there is a connection.
     if (this.account.login) await this._use(this.account);
     await this.net.start();
@@ -66,7 +70,6 @@ class Session extends EventEmitter {
     if (!s.url) this.url = null;
     if (this.account.out && s.state === 'NeedsLogin' && this.asked) this._keep({});
     if (this.account.out) {
-      // Signed out while there was no connection: Tailscale is told as soon as there is one.
       if (s.state === 'Running') this.net.signOut();
     } else if (s.state === 'Running' && s.login) {
       this._next(async () => {
@@ -119,7 +122,8 @@ class Session extends EventEmitter {
   link() {
     const about = { name: product.name, wan: product.wan, open: !!this.node };
     if (!product.wan) return about;
-    const { state, tailnet = '', expires = 0 } = this.net.state;
+    const { state: now, up, tailnet = '', expires = 0 } = this.net.state;
+    const state = now === 'Running' && this.node && !up ? 'Offline' : now;
     return { ...about, state, tailnet, expires, login: this.node ? this.account.login : '', deviceLogin: this.deviceLogin || '' };
   }
 
@@ -140,6 +144,7 @@ class Session extends EventEmitter {
   }
 
   stop() {
+    clearInterval(this.timer);
     this.node?.stop();
     this.net?.stop();
   }

@@ -1,6 +1,8 @@
 Unicode true
 !include MUI2.nsh
 !include LogicLib.nsh
+!include Win\COM.nsh
+!include Win\Propkey.nsh
 Name "${NAME}"
 OutFile "${OUT}"
 ; An administrator installs for the whole computer and opens the firewall; anyone else
@@ -30,6 +32,33 @@ Var Admin
   ${Else}
     StrCpy $Admin 0
     SetShellVarContext current
+  ${EndIf}
+!macroend
+
+; Windows shows an app's notifications only when its Start menu shortcut carries its id.
+!macro AppId LNK
+  !insertmacro ComHlpr_CreateInProcInstance ${CLSID_ShellLink} ${IID_IShellLink} r0 ""
+  ${If} $0 P<> 0
+    ${IUnknown::QueryInterface} $0 '("${IID_IPersistFile}",.r1)'
+    ${If} $1 P<> 0
+      ${IPersistFile::Load} $1 '("${LNK}",2)'
+      ${IUnknown::QueryInterface} $0 '("${IID_IPropertyStore}",.r2)'
+      ${If} $2 P<> 0
+        System::Call 'OLE32::CoTaskMemAlloc(i 260)p.r5'
+        System::Call 'KERNEL32::lstrcpyW(p r5,w "${ID}")'
+        System::Call '*${SYSSTRUCT_PROPERTYKEY}(${PKEY_AppUserModel_ID})p.r3'
+        System::Call '*${SYSSTRUCT_PROPVARIANT}(${VT_LPWSTR},,p r5)p.r4'
+        ${IPropertyStore::SetValue} $2 '($3,$4)'
+        ${IPropertyStore::Commit} $2 ""
+        System::Call 'OLE32::PropVariantClear(p r4)'
+        System::Free $4
+        System::Free $3
+        ${IUnknown::Release} $2 ""
+        ${IPersistFile::Save} $1 '("${LNK}",1)'
+      ${EndIf}
+      ${IUnknown::Release} $1 ""
+    ${EndIf}
+    ${IUnknown::Release} $0 ""
   ${EndIf}
 !macroend
 
@@ -63,6 +92,7 @@ Section
   File /r "${SRC}/*"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\${NAME}.lnk" "$INSTDIR\${NAME}.exe"
+  !insertmacro AppId "$SMPROGRAMS\${NAME}.lnk"
   CreateShortcut "$DESKTOP\${NAME}.lnk" "$INSTDIR\${NAME}.exe"
   WriteRegStr SHCTX "${KEY}" "DisplayName" "${NAME}"
   WriteRegStr SHCTX "${KEY}" "DisplayVersion" "${VERSION}"
