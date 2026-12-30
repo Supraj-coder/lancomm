@@ -51,6 +51,8 @@ func main() {
 				}
 			}
 			fmt.Fprintln(w, c.CompleteAuth(r.URL.Path))
+		case r.URL.Path == "/favicon.ico":
+			http.NotFound(w, r)
 		case r.URL.Path == "/expire": // the sign-in of the device at this address has run out
 			for _, n := range c.AllNodes() {
 				if n.Addresses[0].Addr().String() == r.URL.Query().Get("ip") {

@@ -1,5 +1,6 @@
 // The Android app in an emulator and the desktop app beside it, on the build computer.
-// Needs: build/android.sh --test, an emulator, and the packaged desktop app on HOST.
+// Needs: build/android.sh --test, an emulator, and the packaged desktop app on HOST. With
+// COMM_PRODUCT=wan it is WANComm, and the private network's program must be there too.
 const { execFileSync, spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -10,7 +11,10 @@ if (!HOST || !DIR || !SDK) throw new Error('Set HOST, DIR and SDK.');
 const SERIAL = process.env.SERIAL || 'emulator-5590';
 const ADB = `ANDROID_ADB_SERVER_PORT=5139 ${SDK}/platform-tools/adb -s ${SERIAL}`;
 const shots = process.env.SHOTS;
-const PKG = 'in.lancomm.app';
+const product = require('../src/product');
+const { wan } = product;
+const PKG = product.appId;
+const MAIN = `${PKG}/in.lancomm.app.MainActivity`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const ssh = (cmd, opts = {}) => execFileSync('ssh', ['-o', 'BatchMode=yes', HOST, cmd], { encoding: 'utf8', maxBuffer: 1e8, stdio: ['ignore', 'pipe', 'pipe'], ...opts });
 const adb = (cmd, opts) => ssh(`${ADB} ${cmd}`, opts);
@@ -20,7 +24,7 @@ async function until(label, fn, ms = 20000) {
   for (;;) {
     const v = await fn();
     if (v) { console.log('ok  ', label); return v; }
-    if (Date.now() > end) throw new Error(`never happened: ${label}`);
+    if (Date.now() > end) throw new Error(`never happened: ${label}, but ${JSON.stringify(v)}`);
     await sleep(200);
   }
 }
@@ -40,22 +44,48 @@ async function attach(name, port) {
     if (r.result?.exceptionDetails) throw new Error(`${name}: ${r.result.exceptionDetails.exception?.description}`);
     return r.result.result.value;
   };
-  await until(`${name} has its view`, () => run('return typeof view === "object" && !!view && $("log").children.length > 0'));
+  await until(`${name} has its view`, () => run('return typeof link === "object" && !!link && (!link.open || !!view && $("log").children.length > 0)'));
   return { run, cdp, name };
 }
 const goTo = (a, who) => a.run(`const b = [...document.querySelectorAll('#rooms > button')].find((b) => b.querySelector('.name').textContent === ${JSON.stringify(who)}); if (!b) throw new Error('no room'); b.click(); await new Promise((r) => setTimeout(r, 300));`);
 const say = (a, t) => a.run(`$('text').value = ${JSON.stringify(t)}; $('composer').requestSubmit();`);
 const sees = (a, t) => () => a.run(`return $('log').textContent.includes(${JSON.stringify(t)})`);
-const audio = (a) => a.run(`const p = [...(Calls.mine?.peers.values() || [])][0]; if (!p) return {}; const v = { state: p.pc.connectionState }; (await p.pc.getStats()).forEach((s) => { if (s.type === 'inbound-rtp') { v.energy = s.totalAudioEnergy; v.packets = s.packetsReceived; } }); return v;`);
+const audio = (a) => a.run(`const p = [...(Calls.mine?.peers.values() || [])][0]; if (!p) return {}; const v = { state: p.pc.connectionState }; (await p.pc.getStats()).forEach((s) => { if (s.type === 'inbound-rtp' && s.kind === 'audio') { v.energy = s.totalAudioEnergy; v.packets = s.packetsReceived; } }); return v;`);
 const shot = (f) => { if (shots) fs.writeFileSync(path.join(shots, f), adb('exec-out screencap -p', { encoding: 'buffer' })); };
 const forward = () => adb(`shell 'p=$(pidof ${PKG}); grep -o "webview_devtools_remote_$p" /proc/net/unix || true'`).trim();
 
+// On the private network, whose address both the phone and the desktop can reach.
+let control = '';
+function network() {
+  ssh(`cd ${DIR}; setsid nohup ./testnet $(ip -4 route get 1.1.1.1 | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p') > net.log 2>&1 < /dev/null & echo $! > ${DIR}/net.pid`);
+  for (let i = 0; i < 20 && !control; i++) { ssh('sleep 0.3'); control = ssh(`head -1 ${DIR}/net.log`).trim(); }
+}
+const useNetwork = () => {
+  if (!wan) return;
+  // The browser's own welcome would stand in front of the sign-in page.
+  adb(`exec-in tee /data/local/tmp/chrome-command-line`, { stdio: 'pipe', input: 'chrome --disable-fre --no-first-run --no-default-browser-check\n' });
+  adb(`shell 'am set-debug-app --persistent com.android.chrome; am force-stop com.android.chrome'`);
+  adb(`shell run-as ${PKG} mkdir -p shared_prefs`);
+  adb(`exec-in run-as ${PKG} tee shared_prefs/app.xml`, { stdio: 'pipe', input: `<map><string name="control">${control}</string><boolean name="asked" value="true"/></map>\n` });
+};
+async function enter(a, name) {
+  if (!wan) return a.run(`$('welcomeName').value = '${name}'; $('welcomeAuto').checked = false; $('welcome').querySelector('button').click();`);
+  await until(`${a.name} asks to sign in`, () => a.run(`return link.state === 'NeedsLogin' && !$('signin').hidden`), 40000);
+  if (a.name === 'phone') shot('phone-welcome.png');
+  await a.run(`$('signAuto').checked = false; $('signBtn').click();`);
+  await until(`${a.name} is signed in`, () => a.run(`return typeof view === 'object' && !!view && $('signin').hidden && link.state === 'Running'`), 40000);
+  await a.run(`await lan.setName('${name}')`);
+}
+
+let last = '';
 (async () => {
-  adb(`install -r ${DIR}/LANComm-test.apk`);
+  if (wan) network();
+  adb(`install -r ${DIR}/${product.name}-test.apk`);
   adb(`shell pm clear ${PKG}`);
+  useNetwork();
   await sleep(2500); // Android takes the old window away a moment later, and a new one with it
-  adb(`shell 'pm grant ${PKG} android.permission.RECORD_AUDIO; pm grant ${PKG} android.permission.POST_NOTIFICATIONS; cmd deviceidle whitelist +${PKG}; logcat -c; am start -n ${PKG}/.MainActivity'`);
-  ssh(`rm -rf ${DIR}/home; mkdir -p ${DIR}/home; cd ${DIR}; LANCOMM_QUIET=1 LANCOMM_HOME=${DIR}/home setsid nohup desk/LANComm-linux-x64/lancomm --remote-debugging-port=9351 --ozone-platform=headless --disable-gpu --no-sandbox --use-fake-device-for-media-stream --use-fake-ui-for-media-stream > desk.log 2>&1 < /dev/null & echo $! > ${DIR}/desk.pid`);
+  adb(`shell 'pm grant ${PKG} android.permission.RECORD_AUDIO; pm grant ${PKG} android.permission.POST_NOTIFICATIONS; pm grant ${PKG} android.permission.CAMERA; cmd deviceidle whitelist +${PKG}; logcat -c; am start -n ${MAIN}'`);
+  ssh(`rm -rf ${DIR}/home; mkdir -p ${DIR}/home; cd ${DIR}; COMM_PRODUCT=${wan ? 'wan' : 'lan'} WANCOMM_CONTROL=${control} LANCOMM_QUIET=1 LANCOMM_HOME=${DIR}/home setsid nohup desk/${product.name}-linux-x64/${product.id} --remote-debugging-port=9351 --ozone-platform=headless --disable-gpu --no-sandbox --use-fake-device-for-media-stream --use-fake-ui-for-media-stream > desk.log 2>&1 < /dev/null & echo $! > ${DIR}/desk.pid`);
   let sock = '';
   await until('the phone app runs', async () => (sock = forward()));
   adb(`forward tcp:9352 localabstract:${sock}`);
@@ -63,12 +93,14 @@ const forward = () => adb(`shell 'p=$(pidof ${PKG}); grep -o "webview_devtools_r
   process.on('exit', () => tunnel.kill());
 
   const [desk, phone] = await Promise.all([attach('desktop', 9351), attach('phone', 9352)]);
-  shot('phone-welcome.png');
-  for (const [a, n] of [[desk, 'Desk'], [phone, 'Phone']]) await a.run(`$('welcomeName').value = '${n}'; $('welcomeAuto').checked = false; $('welcome').querySelector('button').click();`);
+  if (!wan) shot('phone-welcome.png');
+  await enter(desk, 'Desk');
+  await enter(phone, 'Phone');
+  if (wan) adb(`shell am start -n ${MAIN}`); // back from the browser
   console.log('     phone settings', JSON.stringify(await phone.run('return await lan.settings()')));
   // The emulator sits behind its own small network, so the first hello needs the address.
-  await phone.run(`await lan.addAddress('10.0.2.2')`);
-  for (const [a, n] of [[desk, 'Phone'], [phone, 'Desk']]) await until(`${a.name} sees ${n} online`, () => a.run(`return view.people.some((p) => p.name === '${n}' && p.status === 'online')`));
+  if (!wan) await phone.run(`await lan.addAddress('10.0.2.2')`);
+  for (const [a, n] of [[desk, 'Phone'], [phone, 'Desk']]) await until(`${a.name} sees ${n} online`, () => a.run(`return view.people.some((p) => p.name === '${n}' && p.status === 'online')`), 40000);
 
   await say(phone, 'Hello from the phone');
   await until('the desktop sees it', sees(desk, 'Hello from the phone'));
@@ -85,14 +117,14 @@ const forward = () => adb(`shell 'p=$(pidof ${PKG}); grep -o "webview_devtools_r
   await phone.run(`await lan.sendBytes(room, 'photo.png', ${bytes})`);
   await until('a file reaches the desktop, though it cannot dial the phone', () => desk.run(`return rows.some((r) => r.file?.name === 'photo.png' && r.file.state === 'here')`));
   await phone.run(`await lan.reveal(rows.find((r) => r.file).id)`);
-  await until('it is saved to Downloads', async () => adb('shell ls /sdcard/Download/LANComm').includes('plan.png'));
+  await until('it is saved to Downloads', async () => adb(`shell ls /sdcard/Download/${product.name}`).includes('plan.png'));
   shot('phone-chat.png');
 
   await desk.run(`await Calls.join(room)`);
   await until('the phone rings', () => phone.run(`return !$('ring').hidden`));
   shot('phone-ringing.png');
   await phone.run(`$('accept').click()`);
-  await until('the phone hears the desktop', async () => { const v = await audio(phone); return v.state === 'connected' && v.energy > 0.0001; });
+  await until('the phone hears the desktop', async () => { const v = await audio(phone); if (!(v.state === 'connected' && v.energy > 0.0001)) { last = JSON.stringify(v); return false; } return true; }).catch(async (e) => { throw new Error(`${e.message} ${last} ${await phone.run(`const p = [...(Calls.mine?.peers.values() || [])][0]; const o = []; (await p.pc.getStats()).forEach((s) => { if (/candidate/.test(s.type)) o.push([s.type, s.candidateType, s.address, s.port, s.state, s.url].join(' ')); }); return o.join('; ') + p.pc.iceConnectionState + p.pc.iceGatheringState + JSON.stringify(Calls.mine.ice.iceServers.map((i) => i.urls));`)}`); });
   await until('the desktop receives the phone', async () => { const v = await audio(desk); return v.state === 'connected' && v.packets > 50; });
   assert.match(adb(`shell dumpsys activity services ${PKG}`), /types=0x0*90/, 'the service may use the microphone in the background');
   shot('phone-call.png');
@@ -103,6 +135,22 @@ const forward = () => adb(`shell 'p=$(pidof ${PKG}); grep -o "webview_devtools_r
   console.log('ok   the call carries on in the background');
   await desk.run('Calls.leave()');
   await until('hanging up ends it on the phone', () => phone.run('return !Calls.mine'));
+
+  adb(`shell am start -n ${MAIN}`); await sleep(800);
+  await phone.run(`await Calls.join(room, true)`);
+  await until('the desktop is video called', () => desk.run(`return $('ringText').textContent === 'Phone is video calling'`));
+  await desk.run(`$('acceptVideo').click()`);
+  const sight = (a) => a.run(`const p = [...(Calls.mine?.peers.values() || [])][0]; let n = 0; if (p) (await p.pc.getStats()).forEach((s) => { if (s.type === 'inbound-rtp' && s.kind === 'video') n = s.framesDecoded; }); return n > 15 && [...document.querySelectorAll('#stage figure:not(.me) video')].some((v) => v.videoWidth > 0);`);
+  await until('the phone sees the desktop', () => sight(phone), 30000);
+  await until('the desktop sees the phone', () => sight(desk), 30000);
+  assert.match(adb(`shell dumpsys activity services ${PKG}`), /types=0x0*d0/i, 'the service may use the camera as well');
+  shot('phone-video.png');
+  await phone.run(`await Calls.flip()`);
+  assert.equal(await phone.run(`return Calls.mine.facing + !!Calls.mine.cam`), 'environmenttrue', 'the other camera');
+  await until('and it still sees the phone', () => sight(desk));
+  await phone.run('Calls.leave()');
+  await until('the video call ends for both', () => desk.run('return !Calls.mine'));
+  adb('shell input keyevent HOME'); await sleep(500);
 
   await say(desk, 'Are you there');
   await until('a message in the background makes a notification', async () => adb('shell dumpsys notification --noredact').includes('Are you there'));
@@ -115,7 +163,7 @@ const forward = () => adb(`shell 'p=$(pidof ${PKG}); grep -o "webview_devtools_r
   await until('which goes away when the caller gives up', async () => !adb('shell dumpsys notification --noredact').includes('Desk is calling'));
   adb('shell input keyevent WAKEUP'); adb('shell wm dismiss-keyguard');
 
-  adb(`shell am start -n ${PKG}/.MainActivity`);
+  adb(`shell am start -n ${MAIN}`);
   await sleep(800);
   const g = await desk.run(`return await lan.saveGroup({ name: 'Trip', members: [view.people.find((p) => p.status === 'online').id] })`);
   await until('a group reaches the phone', () => phone.run(`return view.groups.some((x) => x.name === 'Trip')`));
@@ -125,9 +173,19 @@ const forward = () => adb(`shell 'p=$(pidof ${PKG}); grep -o "webview_devtools_r
   await sleep(300);
   shot('phone-list.png');
   const id = await phone.run('return view.me.id');
+  if (wan) {
+    // Off the network and back, as when Wi-Fi gives way to mobile data.
+    adb('shell svc wifi disable; ' + `${ADB} shell svc data disable`);
+    await until('the phone knows it has no connection', () => phone.run(`return link.state !== 'Running' || !view.people.some((p) => p.status === 'online')`), 60000);
+    await say(phone, 'written with no network');
+    adb('shell svc wifi enable; ' + `${ADB} shell svc data enable`);
+    await goTo(desk, 'Phone');
+    await until('what was written arrives once it is back', sees(desk, 'written with no network'), 60000);
+  }
+  if (!wan) {
   adb(`uninstall ${PKG}`);
-  adb(`install ${DIR}/LANComm-test.apk`);
-  adb(`shell 'pm grant ${PKG} android.permission.RECORD_AUDIO; pm grant ${PKG} android.permission.POST_NOTIFICATIONS; am start -n ${PKG}/.MainActivity'`);
+  adb(`install ${DIR}/${product.name}-test.apk`);
+  adb(`shell 'pm grant ${PKG} android.permission.RECORD_AUDIO; pm grant ${PKG} android.permission.POST_NOTIFICATIONS; am start -n ${MAIN}'`);
   await until('the app opens after a reinstall', async () => (sock = forward()));
   adb(`forward tcp:9352 localabstract:${sock}`);
   const again = await attach('phone', 9352);
@@ -136,6 +194,7 @@ const forward = () => adb(`shell 'p=$(pidof ${PKG}); grep -o "webview_devtools_r
   await until('it is back online', () => desk.run(`return view.people.some((p) => p.status === 'online')`));
   assert.equal(await desk.run('return view.people.length'), 1, 'and the desktop still lists one phone');
   console.log('ok   one phone, one person');
+  }
   const log = adb(`logcat -d -s LANComm:* AndroidRuntime:E`).split('\n').filter((l) => / [EW] /.test(l));
   assert.deepEqual(log, [], 'no errors in the phone log');
   console.log('ALL PASSED');
@@ -143,4 +202,4 @@ const forward = () => adb(`shell 'p=$(pidof ${PKG}); grep -o "webview_devtools_r
   console.error('FAILED', e.message);
   try { shot('phone-failed.png'); console.error(adb(`logcat -d -s LANComm:* AndroidRuntime:E DEBUG:* chromium:* | tail -40`)); } catch { /* no phone */ }
   process.exitCode = 1;
-}).finally(() => { try { ssh(`kill $(cat ${DIR}/desk.pid)`); } catch { /* gone */ } process.exit(); });
+}).finally(() => { try { ssh(`kill $(cat ${DIR}/desk.pid ${DIR}/net.pid 2>/dev/null); rm -f ${DIR}/net.pid`); } catch { /* gone */ } process.exit(); });

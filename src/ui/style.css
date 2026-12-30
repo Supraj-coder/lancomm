@@ -70,7 +70,7 @@ h1 { font-size: 16px; font-weight: 600; margin: 0; overflow: hidden; text-overfl
 #callBtn { border-radius: 19px; height: 38px; margin-left: 4px; }
 #callBtn .icon { width: 17px; height: 17px; }
 #videoBtn .icon { width: 18px; height: 18px; }
-#stage { flex: 3 1 0; min-height: 0; margin: 10px 18px 0; display: grid; gap: 8px; grid-template-columns: 1fr; position: relative; }
+#stage { flex: 5 1 0; min-height: 0; margin: 10px 18px 0; display: grid; gap: 8px; grid-template-columns: 1fr; position: relative; }
 #stage[data-count="2"], #stage[data-count="3"], #stage[data-count="4"] { grid-template-columns: 1fr 1fr; }
 #stage[data-count="5"], #stage[data-count="6"], #stage[data-count="7"] { grid-template-columns: repeat(3, 1fr); }
 #stage figure { margin: 0; position: relative; min-height: 0; min-width: 0; background: #0b1220; border-radius: 16px; overflow: hidden; border: 2px solid transparent; }
@@ -190,6 +190,10 @@ dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 
   #composer { margin: 4px 10px 12px; border-radius: 27px; }
   #callBar, #notice, #stage { margin-left: 10px; margin-right: 10px; }
   .watching #composer, .watching #log { display: none; }
+  #callBar .who { flex-basis: 100%; }
+  #callBar button { flex: 1; padding: 8px 6px; }
+  #stage[data-count="2"], #stage[data-count="3"] { grid-template-columns: 1fr; }
+  #stage[data-count="5"], #stage[data-count="6"], #stage[data-count="7"] { grid-template-columns: 1fr 1fr; }
   #videoBtn, #callBtn { margin-left: 2px; }
   #toast { left: 50%; max-width: 90vw; }
   #ring { left: 12px; right: 12px; top: 12px; }

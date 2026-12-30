@@ -86,6 +86,8 @@ const Calls = {
         if (this.mine !== c) return track.stop();
         c.cam = track;
         c.picture = s;
+        // A phone held out to be looked at is not at the ear.
+        if (lan.platform === 'android' && c.loud === undefined) { c.loud = true; lan.loud(true).catch(() => {}); }
         track.onended = () => { if (c.cam === track) { this.stopCamera(c); this.onnote('Your camera stopped.'); this.announce(); this.onchange(); } };
       } catch (e) {
         this.stopCamera(c);

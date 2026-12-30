@@ -3,7 +3,7 @@
 const net = require('node:net');
 const { webcrypto } = require('node:crypto');
 globalThis.crypto ??= webcrypto; // Node 18 does not define it by itself
-const { Node } = require('../core/node');
+const { Session } = require('../core/session');
 const surface = require('../core/surface');
 
 const opts = JSON.parse(process.argv[2]);
@@ -13,36 +13,44 @@ console.log = console.error = (...a) => tell({ log: a.map((x) => x?.stack || Str
 process.on('uncaughtException', (e) => console.error('uncaught', e));
 process.on('unhandledRejection', (e) => console.error('unhandled', e));
 
-const node = new Node({ dir: opts.dir, device: opts.device ? `android:${opts.device}` : null, downloads: opts.downloads, host: opts.host, platform: 'Android' });
-const common = surface.actions(node);
+// Android has no program of its own to run beside the app, so the app is asked to start the
+// library, and tells what it knows of the phone's network.
+const session = new Session({
+  dir: opts.dir, device: opts.device ? `android:${opts.device}` : null, downloads: opts.downloads, host: opts.host, platform: 'Android',
+  tailnet: { control: opts.control, launch: (settings) => { tell({ wan: settings }); return () => {}; } },
+});
+if (session.net) session.net.net = opts.net;
+const common = session.actions();
 const actions = {
   ...common,
   settings: () => ({ ...common.settings(), downloads: '' }),
-  sendBase64: async (room, name, data) => { await node.sendBytes(room, name, Buffer.from(data, 'base64')); },
-  filePath: (id) => node.state.files[id] || null,
-  fileName: (id) => node.store.byId.get(id)?.m.file?.name || null,
+  sendBase64: async (room, name, data) => { await session.node.sendBytes(room, name, Buffer.from(data, 'base64')); },
+  filePath: (id) => session.node?.state.files[id] || null,
+  fileName: (id) => session.node?.store.byId.get(id)?.m.file?.name || null,
+  network: (n) => { session.net?.setNet(n); },
 };
 
-const ready = node.start().then(() => {
+const ringing = new Map(); // room -> the session last rung for
+let last = null; // the call whose notice is up
+session.on('node', (node) => {
   surface.events(node, (...event) => tell({ event }));
   node.on('news', (m, count) => {
     // A call that is ringing right now has its own notice.
     if (m.kind !== 'call' || Date.now() - m.ts > 60000) tell({ notify: surface.notice(node, m, count) });
   });
-  const ringing = new Map(); // room -> the sessions already rung for
-  let last = null; // the call whose notice is up
   node.on('signal', (from, d) => {
     if (d.k === 'in' && d.ring && ringing.get(d.room) !== d.session) {
       ringing.set(d.room, d.session);
       last = { room: d.room, from };
-      tell({ ring: { room: d.room, who: node.state.people[from]?.name || 'Someone' } });
+      tell({ ring: { room: d.room, who: node.state.people[from]?.name || 'Someone', video: d.video === true } });
     } else if (d.k === 'out' && last?.room === d.room && last.from === from) {
       last = null;
       tell({ ringEnd: d.room });
     }
   });
-  tell({ started: node.port });
 });
+for (const e of ['link', 'reset', 'problem']) session.on(e, (...a) => tell({ event: [e, ...a] }));
+const ready = session.start().then(() => tell({ started: true }));
 ready.catch((e) => tell({ log: `could not start: ${e.stack}`, failed: e.message }));
 
 let buf = '';

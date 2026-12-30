@@ -13,8 +13,8 @@ import java.io.FileNotFoundException;
 
 /** Lets another app read one received file, by message id, when the person opens it there. */
 public class FileProvider extends ContentProvider {
-  static Uri uri(String id, String name) {
-    return new Uri.Builder().scheme("content").authority("in.lancomm.app.files").appendPath(id).appendPath(name).build();
+  static Uri uri(android.content.Context c, String id, String name) {
+    return new Uri.Builder().scheme("content").authority(c.getPackageName() + ".files").appendPath(id).appendPath(name).build();
   }
   static String type(String name) {
     int dot = name.lastIndexOf('.');

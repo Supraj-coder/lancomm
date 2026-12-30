@@ -1,6 +1,7 @@
 #include <jni.h>
 #include <cstdlib>
 #include <cstring>
+#include <dlfcn.h>
 namespace node { int Start(int argc, char* argv[]); }
 
 // Node expects its arguments side by side in one block of memory.
@@ -20,4 +21,14 @@ extern "C" JNIEXPORT jint JNICALL Java_in_lancomm_app_Core_startNode(JNIEnv* env
     env->ReleaseStringUTFChars(s, c);
   }
   return node::Start(n, argv);
+}
+
+// The library is only in WANComm. What the function takes is copied before it returns.
+extern "C" JNIEXPORT void JNICALL Java_in_lancomm_app_Core_startWan(JNIEnv* env, jclass, jstring settings) {
+  void* lib = dlopen("libwan.so", RTLD_NOW);
+  auto start = lib ? (void (*)(const char*))dlsym(lib, "WanStart") : nullptr;
+  if (!start) return;
+  const char* c = env->GetStringUTFChars(settings, nullptr);
+  start(c);
+  env->ReleaseStringUTFChars(settings, c);
 }

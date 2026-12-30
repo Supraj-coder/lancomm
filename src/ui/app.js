@@ -172,9 +172,10 @@ function drawStage() {
     f.classList.toggle('mirror', id === view.me.id && c.facing === 'user');
     f.lastChild.textContent = id === view.me.id ? 'You' : nameOf(id);
   }
-  stage.hidden = !wanted.size;
+  drawStage.any = wanted.size > 0;
+  stage.hidden = !wanted.size || c.chat;
   stage.dataset.count = [...wanted.keys()].filter((id) => id !== view.me.id).length;
-  document.body.classList.toggle('watching', wanted.size > 0);
+  document.body.classList.toggle('watching', !stage.hidden);
 }
 
 function drawCall() {
@@ -201,6 +202,7 @@ function drawCall() {
     el('div', { className: 'who' }, chip(view.me.id, c.muted ? 'muted' : ''), ...chips, others.length ? '' : el('span', { textContent: Calls.ringsFor(c.room) ? 'Calling…' : 'Waiting for others to join' })),
     mute,
     el('button', { type: 'button', textContent: c.cam ? 'Camera off' : 'Camera on', onclick: () => attempt(Calls.camera(!c.cam)) }),
+    drawStage.any ? el('button', { type: 'button', textContent: c.chat ? 'Show video' : 'Show chat', onclick: () => { c.chat = !c.chat; draw(); if (!c.chat) near = true; } }) : '',
     lan.platform === 'android' && c.cam ? el('button', { type: 'button', textContent: 'Flip', onclick: () => attempt(Calls.flip()) }) : '',
     lan.platform === 'android' ? el('button', { type: 'button', textContent: c.loud ? 'Earpiece' : 'Loudspeaker', onclick: () => { c.loud = !c.loud; lan.loud(c.loud); draw(); } }) : '',
     el('button', { type: 'button', className: 'danger', textContent: 'Leave', onclick: () => Calls.leave() }));
@@ -319,7 +321,7 @@ window.goBack = () => {
 };
 
 async function seen() {
-  if ((lan.platform === 'android' || document.hasFocus()) && !document.hidden && !inList() && near && await lan.markRead(room)) await refresh();
+  if ((lan.platform === 'android' ? !window.away : document.hasFocus()) && !document.hidden && !inList() && near && await lan.markRead(room)) await refresh();
 }
 
 async function refresh() {

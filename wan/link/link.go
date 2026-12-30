@@ -155,6 +155,7 @@ func (l *link) start(ctx context.Context) error {
 	if err := os.MkdirAll(l.cfg.Dir, 0o700); err != nil {
 		return err
 	}
+	os.Setenv("TS_LOGS_DIR", l.cfg.Dir) // it stops if it finds nowhere to keep its state, as on Android
 	logf := logger.Discard
 	if l.cfg.Debug {
 		logf = log.New(os.Stderr, "ts: ", log.LstdFlags).Printf

@@ -83,7 +83,7 @@ const goTo = async (a, name) => {
 // The receipt under the last message of mine.
 const receipt = (a, text) => () => a.run(`return [...document.querySelectorAll('#log .receipt')].at(-1)?.textContent === ${JSON.stringify(text)}`);
 const sees = (a, text) => () => a.run(`return $('log').textContent.includes(${JSON.stringify(text)})`);
-const audio = (a) => a.run(`let out = []; for (const p of Calls.mine?.peers.values() || []) { let v = { state: p.pc.connectionState, energy: 0, packets: 0 }; (await p.pc.getStats()).forEach((s) => { if (s.type === 'inbound-rtp') { v.energy = s.totalAudioEnergy; v.packets = s.packetsReceived; } if (s.type === 'remote-candidate') v.ip = s.address; }); out.push(v); } return out;`);
+const audio = (a) => a.run(`let out = []; for (const p of Calls.mine?.peers.values() || []) { let v = { state: p.pc.connectionState, energy: 0, packets: 0 }; (await p.pc.getStats()).forEach((s) => { if (s.type === 'inbound-rtp' && s.kind === 'audio') { v.energy = s.totalAudioEnergy; v.packets = s.packetsReceived; } if (s.type === 'remote-candidate') v.ip = s.address; }); out.push(v); } return out;`);
 
 // Pictures that arrived from each of the others, and whether they are on show.
 const pictures = (a) => a.run(`let out = []; for (const [id, p] of Calls.mine?.peers || []) { let v = { frames: 0, wide: 0 }; (await p.pc.getStats()).forEach((s) => { if (s.type === 'inbound-rtp' && s.kind === 'video') { v.frames = s.framesDecoded; v.packets = s.packetsReceived; } }); v.wide = document.querySelector('#stage figure[data-id="' + id + '"] video')?.videoWidth || 0; out.push(v); } return out;`);
