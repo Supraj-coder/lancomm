@@ -7,7 +7,9 @@ const exe = process.platform === 'win32' ? '.exe' : '';
 const program = (packaged) => (packaged ? path.join(process.resourcesPath, `wancomm-link${exe}`) : path.join(__dirname, '..', '.cache', 'wan', `${process.platform}-${process.arch}`, `wancomm-link${exe}`));
 
 const launcher = (packaged) => (settings, ended) => {
-  const p = spawn(program(packaged), { stdio: ['pipe', 'ignore', settings.debug ? (settings.told ? 'pipe' : 'inherit') : 'ignore'], windowsHide: true });
+  // On Windows a program started the usual way is killed in the same moment as the app, before
+  // it can close its connections, and the others would go on seeing this person for a while.
+  const p = spawn(program(packaged), { detached: process.platform === 'win32', stdio: ['pipe', 'ignore', settings.debug ? (settings.told ? 'pipe' : 'inherit') : 'ignore'], windowsHide: true });
   if (settings.debug && settings.told) p.stderr.on('data', settings.told);
   p.on('error', (e) => { console.error('tailscale:', e.message); ended(); });
   p.on('exit', ended);
