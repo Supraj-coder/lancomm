@@ -129,7 +129,7 @@ function drawHead() {
   $('roomFace').replaceChildren(roomFace(room));
   $('roomName').textContent = roomName(room);
   $('roomSub').textContent = g ? [...g.members].map(nameOf).join(', ')
-    : p ? [{ online: 'Online', offline: 'Offline', blocked: 'Cannot be reached' }[p.status], p.email, p.platform, p.host, !link.wan && p.ip].filter(Boolean).join(', ')
+    : p ? [{ online: p.near ? 'Online on this network' : 'Online', offline: 'Offline', blocked: 'Cannot be reached' }[p.status], p.email, p.platform, p.host, !link.wan && p.ip].filter(Boolean).join(', ')
       : words().all;
   $('roomSub').title = $('roomSub').textContent;
   $('editGroup').hidden = !g?.mine;
@@ -515,6 +515,7 @@ $('callBtn').onclick = () => attempt(Calls.join(room));
 $('videoBtn').onclick = () => attempt(Calls.join(room, true));
 Calls.onchange = draw;
 Calls.onnote = toast;
+Calls.near = (id) => !!person(id)?.near;
 Calls.onring = (r) => {
   $('ring').hidden = !r;
   if (!r) return;
@@ -654,8 +655,11 @@ function drawLink() {
   $('signBtn').textContent = signing.busy ? 'Opening your browser…' : state === 'Running' ? 'Signing in…' : 'Sign in with Tailscale';
   // A sign-in runs out after some months, and a connection comes and goes; the conversations stay.
   const lost = link.open && state !== 'Running';
+  const near = lost && view ? view.people.filter((p) => p.near).length : 0;
   $('linkNote').hidden = !lost || (state !== 'NeedsLogin' && Date.now() - connectedAt < 6000);
-  $('linkNote').replaceChildren(state === 'NeedsLogin' ? 'Tailscale needs you to sign in again. ' : state === 'NeedsMachineAuth' ? 'An admin of your Tailscale network has to approve this device.' : 'Connecting. What you write now is sent once there is a connection.',
+  $('linkNote').replaceChildren(state === 'NeedsLogin' ? 'Tailscale needs you to sign in again. ' : state === 'NeedsMachineAuth' ? 'An admin of your Tailscale network has to approve this device.'
+    : near ? `Tailscale cannot be reached. ${near === 1 ? 'One person' : `${near} people`} on this network can still be reached. The others get what you write once it is back.`
+      : 'Connecting. What you write now is sent once there is a connection.',
     state === 'NeedsLogin' ? el('button', { type: 'button', className: 'link', textContent: 'Sign in', onclick: signing }) : '');
   if (link.open && state === 'Running' && link.deviceLogin && link.deviceLogin !== link.login && !drawLink.told) {
     drawLink.told = true;

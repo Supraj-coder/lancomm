@@ -15,6 +15,7 @@ const Calls = {
   onchange: () => {},
   onring: () => {},
   onnote: () => {},
+  near: () => false, // whether someone is reached over the local network rather than Tailscale
 
   init(myId) {
     this.me = myId;
@@ -284,7 +285,7 @@ const Calls = {
     const c = this.mine;
     this.drop(c.peers.get(id));
     // No outside STUN or TURN server: only this network's own addresses are ever tried.
-    const pc = new RTCPeerConnection(c.ice);
+    const pc = new RTCPeerConnection(this.near(id) ? { iceServers: [] } : c.ice);
     const p = { pc, session, offer, ice: [], audio: new Audio(), picture: null, state: 'connecting' };
     c.peers.set(id, p);
     c.stream?.getTracks().forEach((t) => pc.addTrack(t, c.stream));

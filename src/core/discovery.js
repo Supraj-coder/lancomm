@@ -4,6 +4,7 @@
 const dgram = require('node:dgram');
 const os = require('node:os');
 const { EventEmitter } = require('node:events');
+const { id: APP } = require('../product');
 
 const GROUP = '239.77.71.80';
 const BEACON_MS = 5000;
@@ -45,6 +46,8 @@ class Discovery extends EventEmitter {
     Object.assign(this, { id, boot, udpPort, tcpPort, sweepOn: sweep });
     this.senders = new Map();
     this.known = () => []; // addresses to greet directly, set by the owner
+    this.quiet = () => false; // whether to only listen
+    this.welcome = () => true; // whether to take notice of, and answer, this id
   }
 
   async start() {
@@ -65,7 +68,7 @@ class Discovery extends EventEmitter {
   }
 
   _packet(reply = false) {
-    return Buffer.from(JSON.stringify({ app: 'lancomm', v: PROTOCOL, id: this.id, boot: this.boot, port: this.tcpPort, reply }));
+    return Buffer.from(JSON.stringify({ app: APP, v: PROTOCOL, id: this.id, boot: this.boot, port: this.tcpPort, reply }));
   }
 
   _send(socket, packet, ip) {
@@ -80,6 +83,7 @@ class Discovery extends EventEmitter {
       if (!live.has(ip)) { s.close(); this.senders.delete(ip); }
     }
     const packet = this._packet();
+    const quiet = this.quiet();
     for (const iface of ifaces) {
       if (!this.senders.has(iface.address)) {
         const s = dgram.createSocket('udp4');
@@ -87,19 +91,20 @@ class Discovery extends EventEmitter {
         this.senders.set(iface.address, s);
         s.bind(0, iface.address, () => {
           try { s.setMulticastInterface(iface.address); s.setMulticastTTL(1); } catch { /* ignore */ }
-          this._send(s, packet, GROUP);
+          if (!quiet) this._send(s, packet, GROUP);
         });
         try { this.socket.addMembership(GROUP, iface.address); } catch { /* already a member */ }
         if (this.sweepOn && this.timers) this.sweep();
-      } else {
+      } else if (!quiet) {
         this._send(this.senders.get(iface.address), packet, GROUP);
       }
-      this._send(this.socket, packet, subnet(iface).broadcast);
+      if (!quiet) this._send(this.socket, packet, subnet(iface).broadcast);
     }
-    for (const ip of this.known()) this._send(this.socket, packet, ip);
+    if (!quiet) for (const ip of this.known()) this._send(this.socket, packet, ip);
   }
 
   async sweep() {
+    if (this.quiet()) return;
     const packet = this._packet();
     for (const iface of lanInterfaces()) {
       const { hosts } = subnet(iface);
@@ -116,9 +121,9 @@ class Discovery extends EventEmitter {
   _heard(buf, from) {
     let p;
     try { p = JSON.parse(buf.toString()); } catch { return; }
-    if (!p || p.app !== 'lancomm' || typeof p.id !== 'string') return;
+    if (!p || p.app !== APP || typeof p.id !== 'string') return;
     // Our own voice coming back; the same id from another start is a twin, which the node looks into.
-    if (p.id === this.id && p.boot === this.boot) return;
+    if (p.id === this.id && p.boot === this.boot || !this.welcome(p.id)) return;
     if (p.v !== PROTOCOL) return void this.emit('other-version', { id: p.id, ip: from.address, older: !(p.v > PROTOCOL) });
     if (!Number.isInteger(p.port) || p.port < 1 || p.port > 65535) return;
     if (!p.reply) this._send(this.socket, this._packet(true), from.address);
@@ -126,10 +131,11 @@ class Discovery extends EventEmitter {
   }
 
   stop() {
+    if (this.stopped) return;
     this.stopped = true;
     (this.timers || []).forEach(clearInterval);
     for (const s of this.senders.values()) s.close();
-    if (this.socket) this.socket.close();
+    try { this.socket?.close(); } catch { /* it never opened */ }
   }
 }
 

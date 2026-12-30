@@ -39,8 +39,8 @@ class Session extends EventEmitter {
     await this.net.start();
   }
 
-  async _open(dir, device, name) {
-    const node = new Node({ ...this.rest, dir, device, net: this.net || null });
+  async _open(dir, device, name, login) {
+    const node = new Node({ ...this.rest, dir, device, login, net: this.net || null });
     await node.start();
     if (name && !node.state.name) node.setName(name);
     this.node = node;
@@ -51,7 +51,7 @@ class Session extends EventEmitter {
   _use({ login, name }) {
     const key = crypto.createHash('sha256').update(login).digest('hex').slice(0, 16);
     // The device and the account together are one person, so either may be shared.
-    return this._open(path.join(this.dir, 'accounts', key), this.device && `${this.device} ${login}`, name?.includes('@') || !name ? login.split('@')[0] : name);
+    return this._open(path.join(this.dir, 'accounts', key), this.device && `${this.device} ${login}`, name?.includes('@') || !name ? login.split('@')[0] : name, login);
   }
 
   _keep(account) {

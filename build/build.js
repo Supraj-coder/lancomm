@@ -75,10 +75,10 @@ async function linux(packager) {
   put(`usr/share/applications/${id}.desktop`, `[Desktop Entry]\nType=Application\nName=${NAME}\nComment=${about}\nExec=/opt/${NAME}/${id} %U\nIcon=${id}\nCategories=Network;InstantMessaging;\nStartupWMClass=${NAME}\n`);
   fs.mkdirSync(path.join(pkg, 'usr/share/icons/hicolor/512x512/apps'), { recursive: true });
   fs.copyFileSync(path.join(root, wan ? 'build/wan/icon.png' : 'src/ui/icon.png'), path.join(pkg, `usr/share/icons/hicolor/512x512/apps/${id}.png`));
-  if (!wan) put(`etc/ufw/applications.d/${id}`, `[${NAME}]\ntitle=${NAME}\ndescription=${about}\nports=47800:47809/tcp|47800:47899/udp\n`);
+  put(`etc/ufw/applications.d/${id}`, `[${NAME}]\ntitle=${NAME}\ndescription=${about}\nports=${wan ? '47900:47908/tcp|47810:47900/udp' : '47800:47809/tcp|47800:47899/udp'}\n`);
   put(`opt/${NAME}/apparmor-profile`, `abi <abi/4.0>,\ninclude <tunables/global>\n\nprofile ${id} "/opt/${NAME}/${id}" flags=(unconfined) {\n  userns,\n}\n`);
   put('DEBIAN/control', `Package: ${id}\nVersion: ${version}\nSection: net\nPriority: optional\nArchitecture: amd64\nMaintainer: ${NAME} <${id}@localhost>\nDepends: libgtk-3-0 | libgtk-3-0t64, libnss3, libxss1, libasound2 | libasound2t64, libgbm1, libxtst6, libnotify4, xdg-utils\nDescription: ${about}\n Works between the computers it is installed on, with no server.\n`);
-  if (!wan) put(`DEBIAN/conffiles`, `/etc/ufw/applications.d/${id}\n`);
+  put(`DEBIAN/conffiles`, `/etc/ufw/applications.d/${id}\n`);
   // A copy left running would keep the old version alive after an update.
   put(`DEBIAN/preinst`, `#!/bin/sh\nset -e\npkill -x ${id} || true\n`, 0o755);
   put('DEBIAN/postinst', `#!/bin/sh
@@ -89,18 +89,18 @@ if [ -d /etc/apparmor.d ] && apparmor_parser --skip-kernel-load --debug /opt/${N
   cp /opt/${NAME}/apparmor-profile /etc/apparmor.d/${id}
   apparmor_parser --replace --write-cache --skip-cache /etc/apparmor.d/${id} || true
 fi
-${wan ? '' : `# Let the other computers on private networks reach ${NAME}. Does not turn the firewall on.
+# Let the other computers on private networks reach ${NAME}. Does not turn the firewall on.
 if command -v ufw >/dev/null 2>&1; then
   for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do ufw allow from "$net" to any app ${NAME} >/dev/null || true; done
-fi`}
+fi
 `, 0o755);
   put('DEBIAN/prerm', `#!/bin/sh
 set -e
 if [ "$1" = remove ]; then
   pkill -x ${id} || true
-${wan ? '' : `  if command -v ufw >/dev/null 2>&1; then
+  if command -v ufw >/dev/null 2>&1; then
     for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do ufw delete allow from "$net" to any app ${NAME} >/dev/null || true; done
-  fi`}
+  fi
   if [ -f /etc/apparmor.d/${id} ]; then apparmor_parser --remove /etc/apparmor.d/${id} || true; rm -f /etc/apparmor.d/${id}; fi
 fi
 `, 0o755);

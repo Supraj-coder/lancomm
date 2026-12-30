@@ -56,9 +56,9 @@ public class LanService extends Service {
     if (getPackageName().contains("wancomm")) {
       // Others can be reached over any connection, so the phone is kept awake while it has one.
       net.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback() {
-        @Override public void onAvailable(android.net.Network n) { wifi.acquire(); awake.acquire(); told(); }
+        @Override public void onAvailable(android.net.Network n) { multicast.acquire(); wifi.acquire(); awake.acquire(); told(); }
         @Override public void onLinkPropertiesChanged(android.net.Network n, LinkProperties p) { told(); }
-        @Override public void onLost(android.net.Network n) { wifi.release(); awake.release(); told(); }
+        @Override public void onLost(android.net.Network n) { multicast.release(); wifi.release(); awake.release(); told(); }
       });
     } else {
       // The phone is kept awake only while it is on Wi-Fi, where the office can be reached.

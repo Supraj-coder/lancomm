@@ -87,7 +87,7 @@ let last = '';
   useNetwork();
   await sleep(2500); // Android takes the old window away a moment later, and a new one with it
   adb(`shell 'pm grant ${PKG} android.permission.RECORD_AUDIO; pm grant ${PKG} android.permission.POST_NOTIFICATIONS; pm grant ${PKG} android.permission.CAMERA; cmd deviceidle whitelist +${PKG}; logcat -c; am start -n ${MAIN}'`);
-  ssh(`rm -rf ${DIR}/home; mkdir -p ${DIR}/home; cd ${DIR}; COMM_PRODUCT=${wan ? 'wan' : 'lan'} WANCOMM_CONTROL=${control} LANCOMM_PORT=${wan ? '' : PORT} LANCOMM_QUIET=1 LANCOMM_HOME=${DIR}/home setsid nohup desk/${product.name}-linux-x64/${product.id} --remote-debugging-port=9351 --ozone-platform=headless --disable-gpu --no-sandbox --use-fake-device-for-media-stream --use-fake-ui-for-media-stream > desk.log 2>&1 < /dev/null & echo $! > ${DIR}/desk.pid`);
+  ssh(`rm -rf ${DIR}/home; mkdir -p ${DIR}/home; cd ${DIR}; COMM_PRODUCT=${wan ? 'wan' : 'lan'} WANCOMM_CONTROL=${control} LANCOMM_PORT=${PORT} LANCOMM_QUIET=1 LANCOMM_HOME=${DIR}/home setsid nohup desk/${product.name}-linux-x64/${product.id} --remote-debugging-port=9351 --ozone-platform=headless --disable-gpu --no-sandbox --use-fake-device-for-media-stream --use-fake-ui-for-media-stream > desk.log 2>&1 < /dev/null & echo $! > ${DIR}/desk.pid`);
   let sock = '';
   await until('the phone app runs', async () => (sock = forward()));
   adb(`forward tcp:9352 localabstract:${sock}`);

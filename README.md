@@ -25,6 +25,17 @@ They are separate apps made from the same code, and can be installed side by sid
   unless changed); the app then asks again, and the conversations stay.
 - Where two devices cannot reach each other directly, Tailscale relays the encrypted traffic, which is slower.
 
+- Where there is no internet, those who have met go on over the local network: see below.
+
+**Without the internet.** Tailscale alone says who someone is. When two devices connect through it, each notes that the
+other's key belongs to a member with that email. Over the local network the same key has to be shown, so a person keeps
+their entry, conversations, email and removals whichever way they come, and nobody unknown is answered. A device looks
+for others there (UDP and TCP 47900 to 47908) only while it has no connection to Tailscale, but always listens, as the
+other one may be without it alone. Someone is no longer let in once Tailscale has said that they left the network, once
+this device's own sign-in has run out, or when Tailscale has not been reached for 30 days. Signing out closes it at once.
+What is noted belongs to the account it was noted for. A device that has been away from Tailscale cannot know who has left
+since. An Android phone with mobile data stays on that when the Wi-Fi has no internet.
+
 How: `wan/` is a small Go program around Tailscale's own library (tsnet), started beside the desktop app and built into
 the Android one. `src/core/tailnet.js` talks to it over this device's loopback address with a secret made at each start.
 Messages and files use the same links as LANComm, through it. Calls use a relay inside it (TURN on the loopback address) whose
