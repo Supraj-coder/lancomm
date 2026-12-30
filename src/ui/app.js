@@ -24,6 +24,21 @@ const roomFace = (r) => {
 };
 
 let view = null;
+let link = null; // the app's name, and on Tailscale the sign-in and connection
+// What differs between the two apps is only where people are looked for.
+const words = () => (link.wan ? {
+  all: `Everyone in your Tailscale network with ${link.name}`, hello: 'Say hello. Everyone in your Tailscale network who uses this app will see it.',
+  looking: `Nobody else yet. People in your Tailscale network appear here once they sign in to ${link.name}.`,
+  nobody: 'Nobody else in your Tailscale network has signed in to this app yet.', held: 'Cannot be reached',
+  blocked: (p) => `${p.name} has ${link.name} open, but your Tailscale network does not let the two of you connect. Its admin can allow it: access controls, port 47800 and UDP.`,
+  added: 'They are in your list.',
+} : {
+  all: `Everyone on this network with ${link.name}`, hello: 'Say hello to the office. Everyone on this network will see it.',
+  looking: `Looking for others on this network. People appear here as soon as they open ${link.name}.`,
+  nobody: 'Nobody else has been seen on this network yet.', held: 'Blocked by a firewall',
+  blocked: (p) => `${p.ip} has ${link.name} open, but a firewall on one of the two devices is stopping the connection. Allow ${link.name} through the firewall on either one.`,
+  added: `Trying that address. They will appear in the list if ${link.name} is open there.`,
+});
 let room = 'everyone';
 let rows = [];
 let oldest = false;
@@ -56,7 +71,7 @@ function lastLine(id, otherwise) {
   const r = view.rooms[id]?.last;
   if (!r) return otherwise;
   const who = r.from === view.me.id ? 'You: ' : id.startsWith('d-') ? '' : `${nameOf(r.from)}: `;
-  return who + (r.kind === 'call' ? 'started a call' : r.file ? r.file.name : r.text);
+  return who + (r.kind === 'call' ? `started a ${r.text === 'video' ? 'video ' : ''}call` : r.file ? r.file.name : r.text);
 }
 const when = (t) => (day(t) === day(Date.now()) ? time(t) : new Date(t).toLocaleDateString([], { day: 'numeric', month: 'short' }));
 
@@ -82,12 +97,12 @@ function drawSidebar() {
   const same = new Map();
   const shown = view.people.filter((p) => !apart(p));
   for (const p of shown) same.set(p.name.toLowerCase(), (same.get(p.name.toLowerCase()) || 0) + 1);
-  const list = shown.filter((p) => match(p.name, p.host, p.ip))
+  const list = shown.filter((p) => match(p.name, p.host, p.ip, p.email))
     .sort((a, b) => rank[a.status] - rank[b.status] || latest(b.room) - latest(a.room) || a.name.localeCompare(b.name));
   const online = shown.filter((p) => p.status === 'online').length;
   $('versions').hidden = !view.newer && !view.tooNew && !view.older;
-  $('versions').textContent = view.newer || view.tooNew ? `A newer LANComm is in use here${view.newer ? ` (${view.newer}; this is ${view.version})` : ''}. Install it to keep up with everyone.`
-    : view.older ? `${view.older === 1 ? '1 device here has' : `${view.older} devices here have`} an older LANComm that this version cannot talk to. Ask them to install ${view.version}.` : '';
+  $('versions').textContent = view.newer || view.tooNew ? `A newer ${link.name} is in use here${view.newer ? ` (${view.newer}; this is ${view.version})` : ''}. Install it to keep up with everyone.`
+    : view.older ? `${view.older === 1 ? '1 device here has' : `${view.older} devices here have`} an older ${link.name} that this version cannot talk to. Ask them to install ${view.version}.` : '';
   const nav = $('rooms');
   const top = nav.scrollTop;
   nav.replaceChildren(
@@ -96,12 +111,13 @@ function drawSidebar() {
     ...view.groups.filter((g) => match(g.name)).sort((a, b) => latest(b.id) - latest(a.id)).map((g) => roomButton(g.id, g.name, lastLine(g.id, people(g.members.length)), !g.active)),
     el('h2', {}, `People (${online} online)`),
     ...list.map((p) => {
-      const sub = p.status === 'blocked' ? 'Blocked by a firewall' : lastLine(p.room, [p.host, p.ip].filter(Boolean).join(', '));
-      // Two people with one name are told apart by their key.
-      const name = same.get(p.name.toLowerCase()) > 1 ? `${p.name} (${p.id.slice(0, 4)})` : p.name;
+      const sub = p.status === 'blocked' ? words().held : lastLine(p.room, [p.email || p.host, p.email ? p.host : p.ip].filter(Boolean).join(', '));
+      // Two with one name are told apart: by device when it is one person's, else by their key.
+      const twins = shown.filter((x) => x !== p && x.name.toLowerCase() === p.name.toLowerCase());
+      const name = !twins.length ? p.name : p.host && twins.every((x) => x.host !== p.host) ? `${p.name} (${p.host})` : `${p.name} (${p.id.slice(0, 4)})`;
       return roomButton(p.room, name, sub, p.status !== 'online');
     }),
-    list.length || q ? '' : el('p', { textContent: 'Looking for others on this network. People appear here as soon as they open LANComm.' }));
+    list.length || q ? '' : el('p', { textContent: words().looking }));
   nav.scrollTop = top;
   lan.badge(Object.values(view.rooms).reduce((n, r) => n + r.unread, 0));
 }
@@ -112,8 +128,8 @@ function drawHead() {
   $('roomFace').replaceChildren(roomFace(room));
   $('roomName').textContent = roomName(room);
   $('roomSub').textContent = g ? [...g.members].map(nameOf).join(', ')
-    : p ? [{ online: 'Online', offline: 'Offline', blocked: 'Cannot be reached' }[p.status], p.platform, p.host, p.ip].filter(Boolean).join(', ')
-      : 'Everyone on this network with LANComm';
+    : p ? [{ online: 'Online', offline: 'Offline', blocked: 'Cannot be reached' }[p.status], p.email, p.platform, p.host, !link.wan && p.ip].filter(Boolean).join(', ')
+      : words().all;
   $('roomSub').title = $('roomSub').textContent;
   $('editGroup').hidden = !g?.mine;
   const active = !g || g.active;
@@ -123,15 +139,46 @@ function drawHead() {
   const others = Calls.inRoom(room).length;
   $('callBtn').hidden = here || !active;
   $('callText').textContent = others ? 'Join call' : 'Call';
-  $('callBtn').disabled = !others && !!p && p.status !== 'online';
+  $('callBtn').disabled = $('videoBtn').disabled = !others && !!p && p.status !== 'online';
+  $('videoBtn').hidden = here || !active;
   let notice = '';
-  if (p?.status === 'blocked') notice = `${p.ip} has LANComm open, but a firewall on one of the two devices is stopping the connection. Allow LANComm through the firewall on either one.`;
+  if (p?.status === 'blocked') notice = words().blocked(p);
   else if (p?.status === 'offline') notice = `${p.name} is offline. Messages will be delivered when you are both online.`;
   $('notice').textContent = notice;
   $('notice').hidden = !notice;
 }
 
+// The pictures stay the same elements from start to end: taking one out of the page stops it.
+function drawStage() {
+  const stage = $('stage');
+  const c = Calls.mine;
+  const here = Calls.present.get(c?.room);
+  const wanted = new Map();
+  if (c && c.room === room) {
+    for (const [id, p] of c.peers) if (here?.get(id)?.cam && p.picture && p.state === 'connected') wanted.set(id, p.picture);
+    if (c.picture) wanted.set(view.me.id, c.picture);
+  }
+  for (const f of [...stage.children]) if (!wanted.has(f.dataset.id)) f.remove();
+  for (const [id, picture] of wanted) {
+    let f = [...stage.children].find((x) => x.dataset.id === id);
+    if (!f) {
+      f = el('figure', { dataset: { id } }, el('video', { autoplay: true, playsInline: true, muted: true }), el('figcaption'));
+      f.ondblclick = () => (document.fullscreenElement ? document.exitFullscreen() : f.requestFullscreen?.())?.catch?.(() => {});
+      stage.append(f);
+    }
+    const v = f.firstChild;
+    if (v.srcObject !== picture) { v.srcObject = picture; v.play().catch(() => {}); }
+    f.classList.toggle('me', id === view.me.id);
+    f.classList.toggle('mirror', id === view.me.id && c.facing === 'user');
+    f.lastChild.textContent = id === view.me.id ? 'You' : nameOf(id);
+  }
+  stage.hidden = !wanted.size;
+  stage.dataset.count = [...wanted.keys()].filter((id) => id !== view.me.id).length;
+  document.body.classList.toggle('watching', wanted.size > 0);
+}
+
 function drawCall() {
+  drawStage();
   const bar = $('callBar');
   const c = Calls.mine;
   const shown = c ? c.room : room;
@@ -153,6 +200,8 @@ function drawCall() {
     c.room === room ? '' : el('button', { type: 'button', className: 'link', textContent: roomName(c.room), onclick: () => openRoom(c.room) }),
     el('div', { className: 'who' }, chip(view.me.id, c.muted ? 'muted' : ''), ...chips, others.length ? '' : el('span', { textContent: Calls.ringsFor(c.room) ? 'Calling…' : 'Waiting for others to join' })),
     mute,
+    el('button', { type: 'button', textContent: c.cam ? 'Camera off' : 'Camera on', onclick: () => attempt(Calls.camera(!c.cam)) }),
+    lan.platform === 'android' && c.cam ? el('button', { type: 'button', textContent: 'Flip', onclick: () => attempt(Calls.flip()) }) : '',
     lan.platform === 'android' ? el('button', { type: 'button', textContent: c.loud ? 'Earpiece' : 'Loudspeaker', onclick: () => { c.loud = !c.loud; lan.loud(c.loud); draw(); } }) : '',
     el('button', { type: 'button', className: 'danger', textContent: 'Leave', onclick: () => Calls.leave() }));
 }
@@ -201,7 +250,7 @@ function receipt(r) {
 }
 
 function drawRow(r, prev) {
-  if (r.kind === 'call') return el('li', { className: 'call', textContent: `${r.from === view.me.id ? 'You' : nameOf(r.from)} started a call, ${time(r.at)}`, dataset: { id: r.id } });
+  if (r.kind === 'call') return el('li', { className: 'call', textContent: `${r.from === view.me.id ? 'You' : nameOf(r.from)} started a ${r.text === 'video' ? 'video ' : ''}call, ${time(r.at)}`, dataset: { id: r.id } });
   const mine = r.from === view.me.id;
   const first = !prev || prev.kind === 'call' || prev.from !== r.from || r.at - prev.at > 300000 || day(prev.at) !== day(r.at);
   const dm = r.room.startsWith('d-');
@@ -224,7 +273,7 @@ function drawLog(keep) {
     if (!i || day(rows[i - 1].at) !== day(r.at)) out.push(el('li', { className: 'day', textContent: day(r.at) }));
     out.push(drawRow(r, rows[i - 1]));
   });
-  if (!rows.length) out.push(el('li', { className: 'empty', textContent: room === 'everyone' ? 'Say hello to the office. Everyone on this network will see it.' : 'No messages yet.' }));
+  if (!rows.length) out.push(el('li', { className: 'empty', textContent: room === 'everyone' ? words().hello : 'No messages yet.' }));
   log.replaceChildren(...out);
   if (keep) log.scrollTop = log.scrollHeight - from;
   else if (near) bottom();
@@ -409,17 +458,21 @@ document.ondrop = (e) => {
 // ---- calls ----
 
 $('callBtn').onclick = () => attempt(Calls.join(room));
+$('videoBtn').onclick = () => attempt(Calls.join(room, true));
 Calls.onchange = draw;
 Calls.onnote = toast;
 Calls.onring = (r) => {
   $('ring').hidden = !r;
   if (!r) return;
-  const text = r.room.startsWith('d-') ? `${nameOf(r.from)} is calling` : `${nameOf(r.from)} is calling ${roomName(r.room)}`;
+  const text = `${nameOf(r.from)} is ${r.video ? 'video ' : ''}calling${r.room.startsWith('d-') ? '' : ` ${roomName(r.room)}`}`;
+  $('acceptVideo').hidden = !r.video;
   $('ringFace').replaceChildren(face(r.from, nameOf(r.from)));
   $('ringText').textContent = text;
   lan.attention('Incoming call', text);
 };
-$('accept').onclick = () => { const r = Calls.ringing; if (r) { openRoom(r.room); attempt(Calls.join(r.room)); } };
+const answer = (video) => { const r = Calls.ringing; if (r) { openRoom(r.room); attempt(Calls.join(r.room, video)); } };
+$('accept').onclick = () => answer(false);
+$('acceptVideo').onclick = () => answer(true);
 $('decline').onclick = () => Calls.decline();
 
 // ---- groups and settings ----
@@ -431,7 +484,7 @@ function editGroup(g) {
   const list = view.people.filter((p) => (p.status !== 'blocked' && !apart(p)) || g?.members.includes(p.id)).sort((a, b) => a.name.localeCompare(b.name));
   $('groupPeople').replaceChildren(...(list.length ? list.map((p) => el('label', { className: 'check' },
     el('input', { type: 'checkbox', value: p.id, checked: !!g?.members.includes(p.id) }), face(p.id, p.name), `${p.name}${p.host ? `, ${p.host}` : ''}`))
-    : [el('p', { textContent: 'Nobody else has been seen on this network yet.' })]));
+    : [el('p', { textContent: words().nobody })]));
   $('group').showModal();
 }
 $('editGroup').onclick = () => editGroup(group(room));
@@ -453,7 +506,9 @@ $('settingsBtn').onclick = async () => {
   const s = await lan.settings();
   $('setName').value = view.me.name;
   $('autostart').checked = s.autostart;
-  $('about').textContent = `This device's address: ${s.addresses.join(' or ') || 'not on a network'}. ${s.downloads ? `Received files are kept in ${s.downloads}.` : ''} Version ${s.version}.`;
+  $('account').hidden = !link.wan;
+  $('accountText').textContent = link.login || '';
+  $('about').textContent = link.wan ? `${s.downloads ? `Received files are kept in ${s.downloads}. ` : ''}Version ${s.version}.` : `This device's address: ${s.addresses.join(' or ') || 'not on a network'}. ${s.downloads ? `Received files are kept in ${s.downloads}.` : ''} Version ${s.version}.`;
   const drawRemoved = () => {
     const gone = view.people.filter((p) => p.removed);
     $('removedBox').hidden = !gone.length;
@@ -464,12 +519,12 @@ $('settingsBtn').onclick = async () => {
   $('addIpBtn').onclick = () => attempt((async () => {
     const back = await lan.addAddress($('addIp').value.trim());
     $('addIp').value = '';
-    toast(back.length ? `${back.join(', ')} restored.` : 'Trying that address. They will appear in the list if LANComm is open there.');
+    toast(back.length ? `${back.join(', ')} restored.` : words().added);
     await refresh();
     drawRemoved();
   })());
   const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
-  for (const [box, kind, key] of [['mic', 'audioinput', 'mic'], ['speaker', 'audiooutput', 'speaker']]) {
+  for (const [box, kind, key] of [['mic', 'audioinput', 'mic'], ['speaker', 'audiooutput', 'speaker'], ['camera', 'videoinput', 'camera']]) {
     const found = devices.filter((d) => d.kind === kind && d.deviceId && d.deviceId !== 'default');
     $(box).replaceChildren(el('option', { value: '', textContent: 'System default' }), ...found.map((d, i) => el('option', { value: d.deviceId, textContent: d.label || `Device ${i + 1}` })));
     $(box).value = found.some((d) => d.deviceId === localStorage[key]) ? localStorage[key] : '';
@@ -477,6 +532,13 @@ $('settingsBtn').onclick = async () => {
   $('settings').showModal();
 };
 $('quit').onclick = () => lan.quit();
+$('camera').onchange = () => { localStorage.camera = $('camera').value; if (Calls.mine?.cam) attempt(Calls.camera(true)); };
+$('signOut').onclick = async () => {
+  if (!await confirmed('Sign out?', 'Others can no longer reach you here. Your conversations stay on this device for when you sign in again.', 'Sign out')) return;
+  Calls.leave();
+  $('settings').close();
+  attempt(lan.signOut());
+};
 $('mic').onchange = () => { localStorage.mic = $('mic').value; if (Calls.mine) toast('The new microphone is used from your next call.'); };
 $('speaker').onchange = () => { localStorage.speaker = $('speaker').value; Calls.setSpeaker($('speaker').value); };
 $('autostart').onchange = () => lan.setAutostart($('autostart').checked).catch((e) => { $('autostart').checked = !$('autostart').checked; toast(e.message); });
@@ -491,6 +553,50 @@ $('welcome').onclose = async () => {
   $('text').focus();
 };
 $('search').oninput = drawSidebar;
+
+// ---- signing in ----
+
+let connectedAt = Date.now();
+function drawLink() {
+  document.title = link.name;
+  for (const x of document.querySelectorAll('[data-app]')) x.textContent = link.name;
+  $('signin').hidden = link.open || !link.wan;
+  if (!link.wan) return;
+  const { state } = link;
+  if (state === 'Running') connectedAt = Date.now();
+  const same = link.deviceLogin ? ` This computer's Tailscale is signed in as ${link.deviceLogin}: use that one to be with the same people.` : '';
+  $('signText').textContent = state === 'NeedsMachineAuth' ? 'You are signed in. Your Tailscale network asks its admin to approve new devices, so this one has to wait for that. It goes on by itself afterwards.'
+    : `Sign in with the email you use for Tailscale. Everyone in the same Tailscale network can then message and call each other, wherever they are.${same}`;
+  $('signBtn').disabled = signing.busy || state === 'NeedsMachineAuth' || state === 'Running';
+  $('signBtn').textContent = signing.busy ? 'Opening your browser…' : state === 'Running' ? 'Signing in…' : 'Sign in with Tailscale';
+  // A sign-in runs out after some months, and a connection comes and goes; the conversations stay.
+  const lost = link.open && state !== 'Running';
+  $('linkNote').hidden = !lost || (state !== 'NeedsLogin' && Date.now() - connectedAt < 6000);
+  $('linkNote').replaceChildren(state === 'NeedsLogin' ? 'Tailscale needs you to sign in again. ' : state === 'NeedsMachineAuth' ? 'An admin of your Tailscale network has to approve this device.' : 'Connecting. What you write now is sent once there is a connection.',
+    state === 'NeedsLogin' ? el('button', { type: 'button', className: 'link', textContent: 'Sign in', onclick: signing }) : '');
+  if (link.open && state === 'Running' && link.deviceLogin && link.deviceLogin !== link.login && !drawLink.told) {
+    drawLink.told = true;
+    toast(`This computer's Tailscale is ${link.deviceLogin}, but you signed in here as ${link.login}. You see the people ${link.login} shares a network with.`);
+  }
+}
+async function signing() {
+  if (signing.busy) return;
+  signing.busy = true;
+  $('signNote').textContent = '';
+  drawLink();
+  try {
+    if (!link.open) lan.setAutostart($('signAuto').checked).catch(() => {});
+    await lan.signIn();
+    $('signNote').textContent = 'Finish in your browser, then come back here.';
+  } catch (e) {
+    $('signNote').textContent = e.message;
+    if (link.open) toast(e.message);
+  }
+  signing.busy = false;
+  drawLink();
+}
+$('signBtn').onclick = signing;
+setInterval(() => { if (link?.wan && link.state !== 'Running') drawLink(); }, 3000);
 
 // ---- news from the network ----
 
@@ -520,8 +626,9 @@ async function redraw() {
 }
 
 lan.on(async (type, a, b) => {
-  if (!view) return;
   if (type === 'reset') return location.reload();
+  if (type === 'link') { link = await lan.link(); drawLink(); return; }
+  if (!view) return type === 'problem' || type === 'toast' ? toast(a) : undefined;
   if (type === 'change') return refresh();
   if (type === 'focus') return seen();
   if (type === 'toast') return toast(a);
@@ -546,9 +653,13 @@ lan.on(async (type, a, b) => {
 });
 
 (async () => {
+  document.body.classList.toggle('android', lan.platform === 'android');
+  link = await lan.link();
+  if (link.wan) { $('addText').textContent = 'Enter the email they sign in to Tailscale with.'; $('addIp').placeholder = 'name@example.com'; $('addIp').ariaLabel = 'Email'; }
+  drawLink();
+  if (!link.open) return;
   view = await lan.view();
   Calls.init(view.me.id);
-  document.body.classList.toggle('android', lan.platform === 'android');
   document.body.classList.add('list');
   await openRoom('everyone', true);
   draw();

@@ -6,7 +6,7 @@ const call = (name) => async (...args) => {
   return r.value;
 };
 const names = ['view', 'page', 'sendText', 'sendBytes', 'logCall', 'saveGroup', 'deleteGroup', 'leaveGroup', 'removeRoom', 'deleteMessage', 'removePerson', 'restorePerson', 'quit', 'download', 'open', 'reveal', 'markRead', 'setName',
-  'addAddress', 'signal', 'settings', 'setAutostart', 'pickFiles', 'attention', 'microphone', 'badge', 'inCall'];
+  'addAddress', 'signal', 'settings', 'setAutostart', 'pickFiles', 'attention', 'microphone', 'badge', 'inCall', 'link', 'signIn', 'signOut', 'ice', 'camera'];
 const api = Object.fromEntries(names.map((n) => [n, call(n)]));
 const sendPaths = call('sendPaths');
 api.sendFiles = (room, files) => sendPaths(room, files.map((f) => webUtils.getPathForFile(f)));
