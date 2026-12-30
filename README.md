@@ -9,7 +9,7 @@ copy of the app finds the others and connects to them directly.
 
 They are separate apps made from the same code, and can be installed side by side.
 
-**[Download LANComm](https://github.com/Supraj-coder/lancomm/releases/latest)**, or WANComm from the [list of releases](https://github.com/Supraj-coder/lancomm/releases): choose the `.apk` for Android, `.exe` for
+**[Download LANComm](https://github.com/supraj-s/lancomm/releases/latest)**, or WANComm from the [list of releases](https://github.com/supraj-s/lancomm/releases): choose the `.apk` for Android, `.exe` for
 Windows, `.deb` for Ubuntu or the `.zip` for your Mac.
 
 ## Give it to the office

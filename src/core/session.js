@@ -66,7 +66,8 @@ class Session extends EventEmitter {
   _next(fn) { return (this.turn = this.turn.then(fn).catch((e) => { console.error('session', e); this.emit('problem', e.message); })); }
 
   _heard(s) {
-    if (s.url && s.url !== this.url) Object.assign(this, { url: s.url, urlAt: Date.now() });
+    const answer = (s.asked || 0) >= (this.net.asked || 0); // else the page is from before the last request
+    if (s.url && answer && s.url !== this.url) Object.assign(this, { url: s.url, urlAt: Date.now() });
     if (!s.url) this.url = null;
     if (this.account.out && s.state === 'NeedsLogin' && this.asked) this._keep({});
     if (this.account.out) {

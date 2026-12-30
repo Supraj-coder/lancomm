@@ -55,6 +55,7 @@ class Tailnet extends EventEmitter {
   _launch() {
     if (this.stopped) return;
     const settings = { hub: `127.0.0.1:${this.server.address().port}`, secret: this.secret, dir: this.dir, host: this.host, control: this.control, net: this.net, debug: !!process.env.WAN_DEBUG };
+    this.asked = 0; // sign-in requests made to this run of it
     let over = false;
     this.ended = () => {
       if (over) return;
@@ -110,7 +111,7 @@ class Tailnet extends EventEmitter {
 
   _say(m) { if (this.control_ && !this.control_.destroyed) this.control_.write(`${JSON.stringify(m)}\n`); }
 
-  signIn() { this._say({ t: 'login' }); }
+  signIn() { this._say({ t: 'login', asked: this.asked += 1 }); }
   signOut() { this._say({ t: 'logout' }); }
   setNet(n) { this.net = n; this._say({ t: 'net', net: n }); }
 

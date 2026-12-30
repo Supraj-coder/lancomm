@@ -81,6 +81,7 @@ type State struct {
 	T       string `json:"t"`
 	State   string `json:"state"`
 	URL     string `json:"url,omitempty"`
+	Asked   int    `json:"asked"` // which sign-in request the page belongs to
 	Up      bool   `json:"up"` // Tailscale itself can be reached right now
 	IP      string `json:"ip,omitempty"`
 	Tailnet string `json:"tailnet,omitempty"`
@@ -98,6 +99,8 @@ type link struct {
 	mu    sync.Mutex
 	peers map[string]bool // the addresses of other copies of the app
 	net   *Net
+	turn  sync.Mutex // so that a page from before a sign-in request is not taken for its answer
+	asked int
 }
 
 // Run works until the app closes the control connection.
@@ -122,8 +125,9 @@ func Run(cfg Config) error {
 	in.Buffer(nil, 1<<20)
 	for in.Scan() {
 		var m struct {
-			T   string `json:"t"`
-			Net *Net   `json:"net"`
+			T     string `json:"t"`
+			Net   *Net   `json:"net"`
+			Asked int    `json:"asked"`
 		}
 		if json.Unmarshal(in.Bytes(), &m) != nil {
 			continue
@@ -134,9 +138,12 @@ func Run(cfg Config) error {
 			// starts afresh each time.
 			p := ipn.NewPrefs()
 			p.Hostname, p.WantRunning, p.ControlURL = l.srv.Hostname, true, l.controlURL()
+			l.turn.Lock()
+			l.asked = m.Asked
 			if err = l.lc.Start(ctx, ipn.Options{UpdatePrefs: p}); err == nil {
 				err = l.lc.StartLoginInteractive(ctx)
 			}
+			l.turn.Unlock()
 		case "logout":
 			c, done := context.WithTimeout(ctx, 10*time.Second)
 			err = l.lc.Logout(c)
@@ -440,13 +447,16 @@ func (l *link) watch(ctx context.Context) {
 	defer tick.Stop()
 	last := ""
 	for {
+		l.turn.Lock()
 		if st, err := l.lc.Status(ctx); err == nil {
 			s := l.report(st)
+			s.Asked = l.asked
 			if b, _ := json.Marshal(s); string(b) != last {
 				last = string(b)
 				l.say(s)
 			}
 		}
+		l.turn.Unlock()
 		select {
 		case <-ctx.Done():
 			return

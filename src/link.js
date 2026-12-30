@@ -7,7 +7,8 @@ const exe = process.platform === 'win32' ? '.exe' : '';
 const program = (packaged) => (packaged ? path.join(process.resourcesPath, `wancomm-link${exe}`) : path.join(__dirname, '..', '.cache', 'wan', `${process.platform}-${process.arch}`, `wancomm-link${exe}`));
 
 const launcher = (packaged) => (settings, ended) => {
-  const p = spawn(program(packaged), { stdio: ['pipe', 'ignore', settings.debug ? 'inherit' : 'ignore'], windowsHide: true });
+  const p = spawn(program(packaged), { stdio: ['pipe', 'ignore', settings.debug ? (settings.told ? 'pipe' : 'inherit') : 'ignore'], windowsHide: true });
+  if (settings.debug && settings.told) p.stderr.on('data', settings.told);
   p.on('error', (e) => { console.error('tailscale:', e.message); ended(); });
   p.on('exit', ended);
   p.stdin.on('error', () => {});

@@ -26,12 +26,16 @@ async function until(ok, what = ok, ms = 30000) {
 async function open(t, dir, device) {
   const tn = await netOf(t);
   const pids = [];
+  const log = [];
   const s = new Session({
     dir, device, downloads: path.join(dir, 'downloads'), host: `Laptop ${device}`, platform: 'Linux',
-    tailnet: { control: tn.control, launch: (cfg, ended) => { const stop = tn.launch(cfg, ended); pids.push(stop); return stop; } },
+    tailnet: { control: tn.control, launch: (cfg, ended) => { const stop = tn.launch({ ...cfg, debug: true, told: (d) => { log.push(String(d)); } }, ended); pids.push(stop); return stop; } },
   });
   Object.assign(s, { pids, resets: 0, asks: s.actions() });
   s.on('reset', () => { s.resets++; });
+  const began = Date.now();
+  s.on('link', () => log.push(`>> ${Date.now() - began} ms: ${s.net.state.state}, asked ${s.net.asked}, page ${s.url} for ${s.net.state.asked}, ${s.net.state.login || 'nobody'}\n`));
+  s.log = () => log.join('').split('\n').slice(-120).join('\n');
   t.after(() => s.stop());
   await s.start();
   return s;
@@ -43,7 +47,7 @@ async function enter(s) {
   await until(() => s.net.state.state === 'NeedsLogin', 'asks to sign in');
   const url = await s.asks.signIn();
   assert.equal((await (await fetch(url)).text()).trim(), 'true');
-  await until(() => s.node && s.net.state.state === 'Running', 'signed in');
+  await until(() => s.node && s.net.state.state === 'Running', 'signed in').catch((e) => { throw new Error(`${e.message}, opened ${url}\n${s.log()}`); });
 }
 async function person(t, device) { const s = await open(t, folder(), device); await enter(s); return s; }
 const sees = (a, b, how = 'online') => a.asks.view().people.some((p) => p.id === b.node.me.id && p.status === how);
