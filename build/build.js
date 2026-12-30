@@ -49,6 +49,7 @@ async function mac(packager) {
       extendInfo: {
         NSMicrophoneUsageDescription: `${NAME} uses the microphone for calls.`,
         NSCameraUsageDescription: `${NAME} uses the camera for video calls.`,
+        NSAudioCaptureUsageDescription: `${NAME} takes this computer's sound when you play music to others.`,
         NSLocalNetworkUsageDescription: wan ? `${NAME} connects straight to your other devices when they are nearby.` : `${NAME} finds and connects to the other computers in your office.`,
       },
     });

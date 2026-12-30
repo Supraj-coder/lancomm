@@ -75,9 +75,12 @@ async function start() {
     return net.fetch(pathToFileURL(file).href).then((r) => new Response(r.body, { headers: { 'content-type': type } }));
   });
 
-  const allowed = (wc, permission) => wc?.getURL() === PAGE && ['media', 'speaker-selection'].includes(permission);
+  const allowed = (wc, permission) => wc?.getURL() === PAGE && ['media', 'speaker-selection', 'display-capture'].includes(permission);
   session.defaultSession.setPermissionRequestHandler((wc, permission, done) => done(allowed(wc, permission)));
   session.defaultSession.setPermissionCheckHandler((wc, permission) => allowed(wc, permission));
+  // Playing music to others takes the sound of this computer. A picture has to come with it, so
+  // it is of this window, which lets go of it at once: nobody's screen is ever taken.
+  session.defaultSession.setDisplayMediaRequestHandler((req, done) => done(req.frame?.url === PAGE && req.audioRequested ? { video: req.frame, audio: 'loopback' } : null));
 
   win = new BrowserWindow({
     width: 1080, height: 720, minWidth: 720, minHeight: 480, show: false, icon: ICON, title: product.name, autoHideMenuBar: true,
