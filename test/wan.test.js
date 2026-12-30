@@ -346,4 +346,40 @@ test('what Tailscale said does not hold for ever', async (t) => {
   await new Promise((r) => { setTimeout(r, 6000); });
   assert.ok(!sees(a, b));
 });
+
+test('a sign-in that runs out while there is no internet ends it too', async (t) => {
+  const [a, b] = await cutOff(t, ['x', 'y'], ([x]) => { x.node.state.expires = Date.now() + 6000; x.node.store.save(); x.node._members = () => {}; });
+  await new Promise((r) => { setTimeout(r, 6000); });
+  for (const l of a.node.links.values()) l.socket.destroy();
+  await new Promise((r) => { setTimeout(r, 6000); });
+  assert.ok(!sees(a, b) && !sees(b, a));
+});
+
+test('over the local network: a chat deleted meanwhile, and a port that cannot be', async (t) => {
+  const [a, b] = await cutOff(t, ['z', 'aa']);
+  await until(() => sees(a, b) && sees(b, a));
+  const room = dm(a, b);
+  const id = b.node.me.id;
+  b.stop();
+  await until(() => sees(a, b, 'offline'));
+  a.asks.sendText(room, 'soon gone');
+  a.asks.removeRoom(room);
+  assert.deepEqual(a.asks.view().people, []); // off the list with the chat
+  // Connected before, and the hello comes after: not taken, and no harm.
+  let ended = 0;
+  const { member } = a.node.state.people[id];
+  a.node.state.people[id].member = false;
+  a.node._welcome(id, { local: true, destroy: () => { ended++; } }, id, { v: 2, port: 1 });
+  assert.equal(ended, 1);
+  a.node.state.people[id].member = member;
+  const real = b.node.localPort;
+  const again = await open(t, b.dir, 'aa');
+  await until(() => sees(a, again) && sees(again, a), 'they are back in the list, and let in');
+  assert.equal(a.asks.view().people.length, 1);
+  assert.ok(real);
+  again.node.localPort = 70000;
+  again.asks.setName('Wrong');
+  await until(() => a.asks.view().people[0].name === 'Wrong');
+  assert.equal(a.node.state.people[id].local.port, 47900);
+});
 });

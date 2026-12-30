@@ -151,7 +151,9 @@ class Node extends EventEmitter {
 
   _trusted(id) {
     const p = Object.hasOwn(this.state.people, id) ? this.state.people[id] : null;
-    return !!p?.member && !this.state.cut && Date.now() - (this.state.confirmed || 0) < TRUST_MS;
+    // Without Tailscale nobody says that this device's own sign-in has run out, so that is looked at here.
+    const { cut, expires } = this.state;
+    return !!p?.member && !cut && !(expires && expires < Date.now()) && Date.now() - (this.state.confirmed || 0) < TRUST_MS;
   }
 
   // Takes over from Tailscale who is a member now, and whether this account still is.
@@ -162,6 +164,7 @@ class Node extends EventEmitter {
     if (other || s.state === 'NeedsLogin' || s.state === 'NeedsMachineAuth') this.state.cut = true;
     else if (s.state === 'Running' && s.up) {
       this.state.cut = false;
+      if (this.state.expires !== (s.expires || 0)) { this.state.expires = s.expires || 0; this.store.save(); }
       for (const [id, p] of Object.entries(this.state.people)) {
         const login = p.ip && this.net.who(p.ip)?.login;
         const link = this.links.get(id);
@@ -348,6 +351,7 @@ class Node extends EventEmitter {
   }
 
   _welcome(id, socket, initiator, f) {
+    if (socket.local && !this._trusted(id)) return void socket.destroy(); // it may have changed since they connected
     if (f.v !== PROTOCOL) { this.others.set(id, { older: !(f.v > PROTOCOL), last: Date.now() }); return socket.destroy(); }
     const old = this.links.get(id);
     if (old && old.socket !== socket) {
@@ -361,7 +365,7 @@ class Node extends EventEmitter {
     const fresh = !old || old.socket !== socket;
     this.links.set(id, { socket, boot: f.boot, initiator, seen: Date.now() });
     const at = this._addressOf(socket);
-    const port = Number.isInteger(f.port) ? f.port : BASE_PORT;
+    const port = Number.isInteger(f.port) && f.port > 0 && f.port < 65536 ? f.port : BASE_PORT;
     const had = this.state.people[id];
     // A person's address is the one on Tailscale, which is also what ties their email to them.
     const ip = socket.local ? had.ip : at;
@@ -390,7 +394,7 @@ class Node extends EventEmitter {
       this._offerHistory(id);
       this.retry.clear();
       this._resumeFiles(id);
-      this.emit('online', id);
+      this.emit('online', id, !!socket.local);
       this._pump();
     }
     if (this.state.removed[id] && this.wanted.delete(this.state.people[id].ip)) this.restorePerson(id);
@@ -524,9 +528,20 @@ class Node extends EventEmitter {
     // Someone who is away also leaves the list, until they are seen again.
     // Not from groups we share, whose members are shown by name.
     const shared = Object.values(this.state.groups).some((x) => !x.deleted && !x.hidden && x.members.includes(other));
-    if (other && !this.links.has(other) && !shared) delete this.state.people[other];
+    if (other && !this.links.has(other) && !shared && this.state.people[other]) {
+      // On Tailscale what it said of them is kept, or the local network would not know them again.
+      if (this.net) this.state.people[other].gone = true; else delete this.state.people[other];
+    }
     this.store.save();
     this.emit('change');
+  }
+
+  // Puts someone in the list who is only heard of, or who left it with their chat.
+  _list(id, name, seen) {
+    const p = this.state.people[id];
+    if (p && !p.gone) return false;
+    if (p) delete p.gone; else this.state.people[id] = { name: cleanName(name) || 'Someone', host: '', platform: '', ip: '', port: 0, seen };
+    return true;
   }
 
   // Each leaves the other's list and neither can write or call, until the one who removed the
@@ -616,7 +631,7 @@ class Node extends EventEmitter {
         joined: stayed ? old.joined : Math.min(Date.now(), since[this.me.id] || (g.rev === 1 ? 0 : Date.now())),
       };
       g.members.forEach((id, i) => {
-        if (id !== this.me.id && !this.state.people[id]) this.state.people[id] = { name: cleanName(g.names[i]) || 'Someone', host: '', platform: '', ip: '', port: 0, seen: 0 };
+        if (id !== this.me.id) this._list(id, g.names[i], 0);
       });
       // Deleted, left or removed from: in each case the group goes from this device.
       if (g.deleted || !mine) this._forget(g.id);
@@ -721,10 +736,7 @@ class Node extends EventEmitter {
     if (m.kind === 'delete' && this.store.byId.get(m.text)?.m.from === m.from) this._dropFile(m.text);
     // The writer too, when it came through someone else.
     for (const id of new Set([via, m.from])) this.to(id, { t: 'got', id: m.id });
-    if (!this.state.people[m.from] && m.from !== this.me.id) {
-      this.state.people[m.from] = { name: cleanName(m.name) || 'Someone', host: '', platform: '', ip: '', port: 0, seen: m.ts };
-      this.store.save();
-    }
+    if (m.from !== this.me.id && this._list(m.from, m.name, m.ts)) this.store.save();
     this.emit('message', row);
     if (this.store.hidden(row)) return;
     if (fresh) this._tell(m, live);
@@ -1054,7 +1066,7 @@ class Node extends EventEmitter {
     const now = Date.now();
     // Tailscale takes a while to notice that a device has gone to sleep.
     const patience = this.net ? 180000 : 15000;
-    const people = Object.entries(this.state.people).map(([id, p]) => {
+    const people = Object.entries(this.state.people).filter(([, p]) => !p.gone).map(([id, p]) => {
       const h = this.heard.get(id);
       return { id, ...p, near: !!this.links.get(id)?.socket.local, removed: !!this.state.removed[id], removedBy: !!this.state.removedBy[id], status: this.links.has(id) ? 'online' : h && now - h.since > patience ? 'blocked' : 'offline', room: dmRoom(this.me.id, id) };
     });

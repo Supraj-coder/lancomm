@@ -183,6 +183,34 @@ let last = '';
     adb('shell svc wifi enable; ' + `${ADB} shell svc data enable`);
     await goTo(desk, 'Phone');
     await until('what was written arrives once it is back', sees(desk, 'written with no network'), 60000);
+
+    // Started where Tailscale cannot be reached. Announcements do not get out of the emulator's own
+    // small network, so the phone is given the desktop's address as if they had met on this one.
+    ssh(`kill $(cat ${DIR}/net.pid); rm -f ${DIR}/net.pid`);
+    adb(`shell am force-stop ${PKG}`);
+    const file = adb(`shell run-as ${PKG} find . -name state.json`).trim().split('\n').find((f) => f.includes('accounts'));
+    const state = JSON.parse(adb(`exec-out run-as ${PKG} cat ${file}`));
+    const [them] = Object.values(state.people);
+    assert.equal(them.member, true, 'the phone knows the desktop as a member');
+    Object.assign(them, { local: { ip: new URL(control).hostname, port: PORT }, seen: Date.now() });
+    adb(`exec-in run-as ${PKG} tee ${file}`, { stdio: 'pipe', input: JSON.stringify(state) });
+    adb(`shell am start -n ${MAIN}`);
+    await until('the phone app starts without Tailscale', async () => (sock = forward()));
+    adb(`forward tcp:9352 localabstract:${sock}`);
+    const off = await attach('phone', 9352);
+    await until('and finds the desktop on the local network', () => off.run(`return typeof view === 'object' && !!view && view.people.length === 1 && view.people[0].near && view.people[0].status === 'online'`), 40000);
+    assert.equal(await off.run('return view.me.id'), id, 'as the same person');
+    assert.equal(await off.run('return view.people[0].email'), them.email);
+    await goTo(off, 'Desk');
+    await say(off, 'without the internet');
+    await until('a message arrives over it', sees(desk, 'without the internet'));
+    await off.run('await Calls.join(room)');
+    await until('the desktop rings', () => desk.run(`return !$('ring').hidden`));
+    await desk.run(`$('accept').click()`);
+    for (const x of [off, desk]) await until(`${x.name} hears the other`, async () => { const v = await audio(x); return v.state === 'connected' && v.packets > 50; });
+    await sleep(500);
+    shot('phone-without-tailscale.png');
+    await off.run('Calls.leave()');
   }
   if (!wan) {
   adb(`uninstall ${PKG}`);

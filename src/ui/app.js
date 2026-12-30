@@ -515,7 +515,7 @@ $('callBtn').onclick = () => attempt(Calls.join(room));
 $('videoBtn').onclick = () => attempt(Calls.join(room, true));
 Calls.onchange = draw;
 Calls.onnote = toast;
-Calls.near = (id) => !!person(id)?.near;
+Calls.near = (id) => (id ? !!person(id)?.near : view.people.some((p) => p.near)); // no id: anyone
 Calls.onring = (r) => {
   $('ring').hidden = !r;
   if (!r) return;
@@ -724,7 +724,11 @@ lan.on(async (type, a, b) => {
   if (type === 'problem') return toast(a);
   if (type === 'failed') { const r = rows.find((x) => x.id === a); return toast(r ? `${r.file.name} could not be downloaded. The sender may have moved it.` : 'A file could not be downloaded.'); }
   if (type === 'signal') return Calls.signal(a, b).catch((e) => console.error('call', e));
-  if (type === 'online') return Calls.online(a);
+  if (type === 'online') {
+    const p = view && person(a); // a call may start at once, and must know which way they are reached
+    if (p) p.near = b;
+    return Calls.online(a);
+  }
   if (type === 'offline') return Calls.offline(a);
   if (type === 'receipts') { for (const x of a) { const r = rows.find((y) => y.id === x.id); if (r) { Object.assign(r, x); redrawSoon(x.id); } } return; }
   if (type === 'file') { const r = rows.find((x) => x.id === a.id); if (r) { r.file = a.file; redrawRow(a.id); } return; }

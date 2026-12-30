@@ -34,7 +34,8 @@ for others there (UDP and TCP 47900 to 47908) only while it has no connection to
 other one may be without it alone. Someone is no longer let in once Tailscale has said that they left the network, once
 this device's own sign-in has run out, or when Tailscale has not been reached for 30 days. Signing out closes it at once.
 What is noted belongs to the account it was noted for. A device that has been away from Tailscale cannot know who has left
-since. An Android phone with mobile data stays on that when the Wi-Fi has no internet.
+since. When only the way out to the internet fails, it can take two minutes until Tailscale notices; what is
+connected directly meanwhile stays connected. An Android phone with mobile data stays on that when the Wi-Fi has no internet.
 
 How: `wan/` is a small Go program around Tailscale's own library (tsnet), started beside the desktop app and built into
 the Android one. `src/core/tailnet.js` talks to it over this device's loopback address with a secret made at each start.
