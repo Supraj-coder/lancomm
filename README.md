@@ -9,23 +9,9 @@ copy of the app finds the others and connects to them directly.
 
 They are separate apps made from the same code, and can be installed side by side.
 
-**[Download LANComm](https://github.com/supraj-s/lancomm/releases/latest)**, or WANComm from the [list of releases](https://github.com/supraj-s/lancomm/releases): choose the `.apk` for Android, `.exe` for
-Windows, `.deb` for Ubuntu or the `.zip` for your Mac.
+**[Download LANComm](https://github.com/supraj-s/lancomm/releases/latest)**, or WANComm from the [list of releases](https://github.com/supraj-s/lancomm/releases).
 
-## Give it to the office
-
-```bash
-npm run share -- --latest   # fetches the last release, then prints an address to open on any device here
-```
-
-This computer's firewall must let others reach that address. Installing the Ubuntu package opens it.
-
-| System | File | First run |
-| --- | --- | --- |
-| Windows 10/11 | `dist/LANComm-*-Windows.exe` | More info, then Run anyway (the app is not signed by a paid certificate) |
-| Android 8+ | `dist/LANComm-*-Android.apk` | Allow installing from the browser; allow notifications, microphone and background use |
-| Ubuntu/Debian | `dist/LANComm-*-Ubuntu.deb` | `sudo apt install ./LANComm-*-Ubuntu.deb` |
-| Mac | `dist/LANComm-*-Mac-*.zip` | System Settings, Privacy & Security, Open Anyway; allow local network access |
+**[How to install, sign in, update and remove them](INSTALL.md)**, on Windows, Android, Ubuntu and Mac.
 
 ## WANComm
 

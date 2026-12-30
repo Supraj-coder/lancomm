@@ -17,7 +17,7 @@ const want = (t) => !wanted.length || wanted.includes(t);
 const base = {
   dir: root, out: path.join(cache, 'packed'), overwrite: true, asar: true, name: NAME, executableName: NAME, appVersion: version,
   appBundleId: appId, ...(fs.existsSync(path.join(cache, 'zips')) ? { electronZipDir: path.join(cache, 'zips') } : {}), quiet: true,
-  ignore: [/^\/(build|test|dist|wan|android|src\/android|\.cache|\.git|\.github)(\/|$)/, /^\/(README\.md|\.gitignore)$/],
+  ignore: [/^\/(build|test|dist|wan|android|src\/android|\.cache|\.git|\.github)(\/|$)/, /^\/((README|INSTALL)\.md|\.gitignore)$/],
   // What the copy is, in its own files.
   afterCopy: [({ buildPath }) => {
     fs.writeFileSync(path.join(buildPath, 'src/product.json'), `${JSON.stringify({ product: wan ? 'wan' : 'lan' })}\n`);
