@@ -61,7 +61,11 @@ async function open(name, port, env = {}) {
   await app.cdp('Log.enable');
   await app.cdp('Emulation.setFocusEmulationEnabled', { enabled: true });
   app.run = async (js) => {
-    const r = await app.cdp('Runtime.evaluate', { expression: `(async () => { ${js} })()`, awaitPromise: true, returnByValue: true });
+    let late;
+    const r = await Promise.race([
+      app.cdp('Runtime.evaluate', { expression: `(async () => { ${js} })()`, awaitPromise: true, returnByValue: true }),
+      new Promise((_, no) => { late = setTimeout(() => no(new Error(`${name} never answered: ${js.slice(0, 80)}`)), 45000); }),
+    ]).finally(() => clearTimeout(late));
     if (r.result?.exceptionDetails) throw new Error(`${name}: ${r.result.exceptionDetails.exception?.description}`);
     return r.result.result.value;
   };

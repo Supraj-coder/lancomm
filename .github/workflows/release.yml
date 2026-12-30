@@ -143,6 +143,11 @@ jobs:
         with: { go-version-file: wan/go.mod, cache-dependency-path: wan/go.sum }
       - if: inputs.product == 'wan'
         run: build/wan.sh testnet
+      - name: Allow the camera, as nobody is here to be asked
+        run: |
+          for db in "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "/Library/Application Support/com.apple.TCC/TCC.db"; do
+            sudo sqlite3 "$db" "create temp table t as select * from access where service='kTCCServiceMicrophone'; update t set service='kTCCServiceCamera'; insert or replace into access select * from t; select service, client, auth_value from access where service='kTCCServiceCamera';"
+          done
       - run: node test/e2e.js "$PWD/app/$NAME.app/Contents/MacOS/$NAME"
 
   ubuntu:
