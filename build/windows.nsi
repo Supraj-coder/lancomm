@@ -104,9 +104,9 @@ Section
 !ifdef LINK
     ; It carries everything, inside Tailscale's encryption. Open, it finds a direct path more often.
     nsExec::Exec 'netsh advfirewall firewall add rule name="${NAME}" dir=in action=allow protocol=udp program="$INSTDIR\resources\${LINK}" profile=any enable=yes'
-!else
-    nsExec::Exec 'netsh advfirewall firewall add rule name="${NAME}" dir=in action=allow program="$INSTDIR\${NAME}.exe" remoteip=localsubnet profile=any enable=yes'
+    Pop $0
 !endif
+    nsExec::Exec 'netsh advfirewall firewall add rule name="${NAME}" dir=in action=allow program="$INSTDIR\${NAME}.exe" remoteip=localsubnet profile=any enable=yes'
     Pop $0
   ${EndIf}
 SectionEnd

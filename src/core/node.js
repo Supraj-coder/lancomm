@@ -1,6 +1,7 @@
 // One running copy of LANComm: its links to the others, the rooms it shares with each of
 // them, and the messages and files it holds.
 const tls = require('node:tls');
+const nodeNet = require('node:net');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -11,10 +12,9 @@ const { writeFrame, readFrames } = require('./wire');
 const { loadIdentity, peerIdOfSocket, verify } = require('./identity');
 const { Store } = require('./store');
 const { Discovery, PROTOCOL } = require('./discovery');
-const { version: VERSION } = require('../product');
+const { version: VERSION, port: BASE_PORT } = require('../product');
 
 const EVERYONE = 'everyone';
-const BASE_PORT = 47800;
 const LINK_DEAD_MS = 20000;
 const RESYNC_MS = 10 * 60000;
 const AUTO_DOWNLOAD = 25 * 1024 * 1024;
@@ -24,6 +24,7 @@ const MAX_TEXT = 20000;
 const MAX_SKEW = 60000;
 const PARALLEL_DOWNLOADS = 3;
 const MAX_WAIT = 15000;
+const TRUST_MS = 30 * 864e5; // how long what Tailscale last said about who is a member holds without asking it again
 const KINDS = ['text', 'file', 'call', 'delete'];
 
 const isId = (s) => typeof s === 'string' && /^[0-9a-f]{32}$/.test(s);
@@ -60,9 +61,9 @@ async function sha256(file) {
 }
 
 class Node extends EventEmitter {
-  constructor({ dir, device = null, downloads, host, platform, udpPort = BASE_PORT, tcpPorts, discovery = true, sweep = true, net = null }) {
+  constructor({ dir, device = null, downloads, host, platform, udpPort = BASE_PORT, tcpPorts, discovery = true, sweep = true, net = null, login = '' }) {
     super();
-    Object.assign(this, { dir, device, downloads, host, platform, udpPort, useDiscovery: discovery, sweep, net }); // net: the Tailscale network, instead of the local one
+    Object.assign(this, { dir, device, downloads, host, platform, udpPort, useDiscovery: discovery, sweep, net, login }); // net: the Tailscale network, before the local one; login: whose it is
     this.tcpPorts = tcpPorts || Array.from({ length: 9 }, (_, i) => BASE_PORT + i);
     this._clear();
   }
@@ -98,33 +99,96 @@ class Node extends EventEmitter {
     if (this.net) {
       this.port = this.net.port;
       this.net.onconnection = (socket) => this.server.emit('connection', socket);
-      this.onnet = () => this._reach();
+      this.onnet = () => { this._members(); this._reach(); };
       this.net.on('state', this.onnet);
-      this._reach();
-    } else this.port = await this._listen();
-    if (this.useDiscovery && !this.net) {
-      this.discovery = new Discovery({ id: this.me.id, boot: this.boot, udpPort: this.udpPort, tcpPort: this.port, sweep: this.sweep });
-      this.discovery.known = () => [...new Set([
-        ...Object.entries(this.state.people).filter(([id]) => !this.links.has(id)).map(([, p]) => p.ip),
-        ...(this.state.settings.addresses || []),
-      ])].filter(Boolean);
-      this.discovery.on('peer', (p) => this._heardPeer(p));
-      this.discovery.on('other-version', ({ id, older }) => { this.others.set(id, { older, last: Date.now() }); });
-      await this.discovery.start();
+      this.onnet();
+      // Without the local network there is still Tailscale.
+      await this._startLocal().catch((e) => { console.error('local network', e.message); this.discovery?.stop(); this.discovery = null; });
+    } else {
+      this.port = this.localPort = await this._listen(this.server);
+      if (this.useDiscovery) await this._discover();
     }
+    if (this.stopped) return void this.discovery?.stop();
     this.timers = [setInterval(() => this._tick(), 5000), setInterval(() => {
       for (const id of this.links.keys()) this._offerHistory(id);
     }, RESYNC_MS)];
   }
 
-  async _listen() {
+  async _discover() {
+    this.discovery = new Discovery({ id: this.me.id, boot: this.boot, udpPort: this.udpPort, tcpPort: this.localPort, sweep: this.sweep });
+    this.discovery.known = () => [...new Set([
+      ...Object.entries(this.state.people).filter(([id]) => !this.links.has(id)).map(([, p]) => p.ip),
+      ...(this.state.settings.addresses || []),
+    ])].filter(Boolean);
+    this.discovery.on('peer', (p) => this._heardPeer(p));
+    this.discovery.on('other-version', ({ id, older }) => { this.others.set(id, { older, last: Date.now() }); });
+    if (this.net) {
+      this.discovery.quiet = () => !!this.net.state.up;
+      this.discovery.welcome = (id) => this._trusted(id);
+      this.discovery.known = () => Object.entries(this.state.people).filter(([id, p]) => p.local && !this.links.has(id) && this._trusted(id)).map(([, p]) => p.local.ip);
+    }
+    await this.discovery.start();
+  }
+
+  // ---- the local network, for when there is no internet ------------------------------
+  //
+  // Tailscale says who is who, and only it does. Whoever it has shown to be a member, and so
+  // connected here once, is known by their key from then on, and with that same key they are
+  // the same person when they come over the local network. Nobody else is answered there. This
+  // device looks for them only while it has no connection to Tailscale, but always listens,
+  // because the other one may be without it alone.
+
+  async _startLocal() {
+    this.local = nodeNet.createServer((socket) => {
+      // Tailscale's own come from this computer. Nothing else on it may look like one of them.
+      if (/^(::ffff:)?127\./.test(socket.remoteAddress || '127.')) return socket.destroy();
+      this.server.emit('connection', socket);
+    });
+    this.localPort = await this._listen(this.local);
+    if (this.stopped) return this.local.close();
+    if (this.useDiscovery) await this._discover();
+  }
+
+  _trusted(id) {
+    const p = Object.hasOwn(this.state.people, id) ? this.state.people[id] : null;
+    // Without Tailscale nobody says that this device's own sign-in has run out, so that is looked at here.
+    const { cut, expires } = this.state;
+    return !!p?.member && !cut && !(expires && expires < Date.now()) && Date.now() - (this.state.confirmed || 0) < TRUST_MS;
+  }
+
+  // Takes over from Tailscale who is a member now, and whether this account still is.
+  _members() {
+    const s = this.net.state;
+    const was = JSON.stringify([this.state.cut, Object.values(this.state.people).map((p) => [p.member, p.email])]);
+    const other = s.state === 'Running' && s.login && s.login !== this.login;
+    if (other || s.state === 'NeedsLogin' || s.state === 'NeedsMachineAuth') this.state.cut = true;
+    else if (s.state === 'Running' && s.up) {
+      this.state.cut = false;
+      if (this.state.expires !== (s.expires || 0)) { this.state.expires = s.expires || 0; this.store.save(); }
+      for (const [id, p] of Object.entries(this.state.people)) {
+        const login = p.ip && this.net.who(p.ip)?.login;
+        const link = this.links.get(id);
+        if (login && link && !link.socket.local) p.email = login;
+        p.member = !!login && login === p.email;
+      }
+    }
+    if (!this.state.cut && s.up && Date.now() - (this.state.confirmed || 0) > 36e5) { this.state.confirmed = Date.now(); this.store.save(); }
+    if (was !== JSON.stringify([this.state.cut, Object.values(this.state.people).map((p) => [p.member, p.email])])) this.store.save();
+    for (const [id, l] of this.links) if (l.socket.local && !this._trusted(id)) l.socket.destroy();
+    if (this.up !== !!s.up) {
+      this.up = !!s.up;
+      if (!this.up) this.discovery?.sweep();
+    }
+  }
+
+  async _listen(server) {
     for (const port of this.tcpPorts) {
       const ok = await new Promise((resolve, reject) => {
         const failed = (e) => (e.code === 'EADDRINUSE' || e.code === 'EACCES' ? resolve(false) : reject(e));
-        this.server.once('error', failed);
-        this.server.listen(port, '0.0.0.0', () => { this.server.off('error', failed); resolve(true); });
+        server.once('error', failed);
+        server.listen(port, '0.0.0.0', () => { server.off('error', failed); resolve(true); });
       });
-      if (ok) return this.server.address().port;
+      if (ok) return server.address().port;
     }
     throw new Error(`Ports ${this.tcpPorts[0]} to ${this.tcpPorts.at(-1)} are all in use on this computer.`);
   }
@@ -138,6 +202,7 @@ class Node extends EventEmitter {
     if (this.net) {
       this.net.off('state', this.onnet);
       this.net.onconnection = null;
+      this.local?.close();
     } else this.server.close();
     this.store.close();
   }
@@ -145,6 +210,7 @@ class Node extends EventEmitter {
   // ---- links -------------------------------------------------------------------------
 
   _heardPeer({ id, ip, port }) {
+    if (this.net) return this.links.has(id) ? undefined : this.dial(ip, port, true);
     if (id === this.me.id) return this.dial(ip, port); // a twin: see _twin
     if (this.links.has(id)) return;
     const now = Date.now();
@@ -168,15 +234,16 @@ class Node extends EventEmitter {
     }
   }
 
-  _addressOf(socket) { return socket.peerIp || (this.net ? this.net.addressOf(socket) : (socket.remoteAddress || '').replace('::ffff:', '')); }
+  _addressOf(socket) { return socket.peerIp || (this.net && !socket.local ? this.net.addressOf(socket) : (socket.remoteAddress || '').replace('::ffff:', '')); }
 
-  dial(ip, port) {
+  // local: over the local network, though there is Tailscale
+  dial(ip, port, local = false) {
     const key = `${ip}:${port}`;
     const d = this.dials.get(key) || { busy: false, next: 0, wait: 2000 };
     if (d.busy || Date.now() < d.next) return;
     d.busy = true;
     this.dials.set(key, d);
-    const socket = this._connect(ip, port);
+    const socket = this._connect(ip, port, local);
     const settle = (ok) => {
       if (!d.busy) return;
       d.busy = false;
@@ -187,7 +254,7 @@ class Node extends EventEmitter {
     socket.on('close', () => settle(false));
     socket.on('secureConnect', () => {
       const id = peerIdOfSocket(socket);
-      if (!id) return socket.destroy();
+      if (!id || (local && !this._trusted(id))) return socket.destroy();
       settle(true);
       this._hello(socket);
       if (id === this.me.id) return readFrames(socket, (f) => this._twin(socket, f));
@@ -202,24 +269,32 @@ class Node extends EventEmitter {
     socket.once('close', () => all.delete(socket));
   }
 
-  _connect(ip, port) {
-    const way = this.net ? { socket: this.net.connect(ip, port) } : { host: ip, port };
+  _connect(ip, port, local = false) {
+    const way = this.net && !local ? { socket: this.net.connect(ip, port) } : { host: ip, port };
     const socket = tls.connect({ ...way, key: this.me.key, cert: this.me.cert, rejectUnauthorized: false, minVersion: 'TLSv1.3' });
     socket.peerIp = ip;
+    socket.local = local;
     this._keepTrack(socket);
     socket.setNoDelay(true);
-    socket.setTimeout(this.net ? 15000 : 6000, () => { if (!socket.ready) socket.destroy(new Error('timed out')); });
+    socket.setTimeout(this.net && !local ? 15000 : 6000, () => { if (!socket.ready) socket.destroy(new Error('timed out')); });
     socket.once('secureConnect', () => { socket.ready = true; socket.setTimeout(0); });
     return socket;
   }
 
+  // To someone there is a link with, the way that link goes.
+  _connectTo(id) {
+    const p = this.state.people[id];
+    return this.links.get(id)?.socket.local ? this._connect(p.local.ip, p.local.port, true) : this._connect(p.ip, p.port);
+  }
+
   _accepted(socket) {
     socket.on('error', () => {});
+    socket.local = !!this.net && !/^(::ffff:)?127\./.test(socket.remoteAddress || '');
     this._keepTrack(socket);
     if (this.stopped) return;
     socket.setNoDelay(true);
     const id = peerIdOfSocket(socket);
-    if (!id) return socket.destroy();
+    if (!id || (socket.local && !this._trusted(id))) return socket.destroy();
     if (id === this.me.id) { this._hello(socket); return readFrames(socket, (f) => this._twin(socket, f)); }
     let first = true;
     const idle = setTimeout(() => { if (first) socket.destroy(); }, 8000);
@@ -260,7 +335,7 @@ class Node extends EventEmitter {
   }
 
   _hello(socket) {
-    writeFrame(socket, { t: 'hello', v: PROTOCOL, version: VERSION, name: this.state.name, host: this.host, platform: this.platform, boot: this.boot, port: this.port });
+    writeFrame(socket, { t: 'hello', v: PROTOCOL, version: VERSION, name: this.state.name, host: this.host, platform: this.platform, boot: this.boot, port: socket.local ? this.localPort : this.port });
   }
 
   _frame(id, socket, initiator, f) {
@@ -276,25 +351,33 @@ class Node extends EventEmitter {
   }
 
   _welcome(id, socket, initiator, f) {
+    if (socket.local && !this._trusted(id)) return void socket.destroy(); // it may have changed since they connected
     if (f.v !== PROTOCOL) { this.others.set(id, { older: !(f.v > PROTOCOL), last: Date.now() }); return socket.destroy(); }
     const old = this.links.get(id);
     if (old && old.socket !== socket) {
       // Both sides may dial at once. Both keep the one started by the smaller id. One that has
       // gone quiet, though it says something every 5 s, was lost without our being told.
-      const take = old.boot !== f.boot || Date.now() - old.seen > 7500 || initiator === old.initiator || initiator < old.initiator;
+      // Of two that go different ways, both keep the one over Tailscale.
+      const take = old.boot !== f.boot || Date.now() - old.seen > 7500 || (old.socket.local !== socket.local ? !socket.local : initiator <= old.initiator);
       if (!take) return socket.destroy();
       old.socket.destroy();
     }
     const fresh = !old || old.socket !== socket;
     this.links.set(id, { socket, boot: f.boot, initiator, seen: Date.now() });
-    const ip = this._addressOf(socket);
+    const at = this._addressOf(socket);
+    const port = Number.isInteger(f.port) && f.port > 0 && f.port < 65536 ? f.port : BASE_PORT;
+    const had = this.state.people[id];
+    // A person's address is the one on Tailscale, which is also what ties their email to them.
+    const ip = socket.local ? had.ip : at;
     this.heard.delete(id);
     this.heard.delete(`at-${ip}`);
     this.state.people[id] = {
       name: cleanName(f.name) || 'Someone', host: cleanName(f.host), platform: cleanName(f.platform), version: cleanName(f.version),
-      ip, ...(this.net && { email: this.net.who(ip)?.login || this.state.people[id]?.email || '' }), // from Tailscale, not from the other side
-      port: Number.isInteger(f.port) ? f.port : BASE_PORT, seen: Date.now(),
+      ip, port: socket.local ? had.port : port, seen: Date.now(),
+      // The email is from Tailscale, not from the other side.
+      ...(this.net && { email: (!socket.local && this.net.who(ip)?.login) || had?.email || '', member: had?.member, local: socket.local ? { ip: at, port } : had?.local }),
     };
+    if (this.net) this._members();
     this.store.save();
     if (fresh) {
       socket.on('close', () => {
@@ -311,7 +394,7 @@ class Node extends EventEmitter {
       this._offerHistory(id);
       this.retry.clear();
       this._resumeFiles(id);
-      this.emit('online', id);
+      this.emit('online', id, !!socket.local);
       this._pump();
     }
     if (this.state.removed[id] && this.wanted.delete(this.state.people[id].ip)) this.restorePerson(id);
@@ -326,8 +409,11 @@ class Node extends EventEmitter {
     }
     // Straight to the addresses someone added and the people seen lately, for networks that
     // carry connections but drop the packets devices announce themselves with.
-    if (this.net) this._reach();
-    else this._redial(now);
+    if (this.net) {
+      this._members();
+      this._reach();
+    }
+    this._redial(now);
     let changed = false;
     for (const [id, h] of this.heard) {
       if (now - h.last > 30000) { this.heard.delete(id); changed = true; }
@@ -338,6 +424,10 @@ class Node extends EventEmitter {
   }
 
   _redial(now) {
+    if (this.net) {
+      if (!this.net.state.up) for (const [id, p] of Object.entries(this.state.people)) if (p.local && !this.links.has(id) && this._trusted(id) && now - p.seen < 864e5) this.dial(p.local.ip, p.local.port, true);
+      return;
+    }
     const linked = new Set([...this.links.keys()].map((id) => this.state.people[id]?.ip));
     for (const ip of this.state.settings.addresses || []) if (!linked.has(ip)) this.dial(ip, this.tcpPorts[0]);
     for (const [id, p] of Object.entries(this.state.people)) if (!this.links.has(id) && p.ip && now - p.seen < 864e5) this.dial(p.ip, p.port);
@@ -438,9 +528,20 @@ class Node extends EventEmitter {
     // Someone who is away also leaves the list, until they are seen again.
     // Not from groups we share, whose members are shown by name.
     const shared = Object.values(this.state.groups).some((x) => !x.deleted && !x.hidden && x.members.includes(other));
-    if (other && !this.links.has(other) && !shared) delete this.state.people[other];
+    if (other && !this.links.has(other) && !shared && this.state.people[other]) {
+      // On Tailscale what it said of them is kept, or the local network would not know them again.
+      if (this.net) this.state.people[other].gone = true; else delete this.state.people[other];
+    }
     this.store.save();
     this.emit('change');
+  }
+
+  // Puts someone in the list who is only heard of, or who left it with their chat.
+  _list(id, name, seen) {
+    const p = this.state.people[id];
+    if (p && !p.gone) return false;
+    if (p) delete p.gone; else this.state.people[id] = { name: cleanName(name) || 'Someone', host: '', platform: '', ip: '', port: 0, seen };
+    return true;
   }
 
   // Each leaves the other's list and neither can write or call, until the one who removed the
@@ -530,7 +631,7 @@ class Node extends EventEmitter {
         joined: stayed ? old.joined : Math.min(Date.now(), since[this.me.id] || (g.rev === 1 ? 0 : Date.now())),
       };
       g.members.forEach((id, i) => {
-        if (id !== this.me.id && !this.state.people[id]) this.state.people[id] = { name: cleanName(g.names[i]) || 'Someone', host: '', platform: '', ip: '', port: 0, seen: 0 };
+        if (id !== this.me.id) this._list(id, g.names[i], 0);
       });
       // Deleted, left or removed from: in each case the group goes from this device.
       if (g.deleted || !mine) this._forget(g.id);
@@ -635,10 +736,7 @@ class Node extends EventEmitter {
     if (m.kind === 'delete' && this.store.byId.get(m.text)?.m.from === m.from) this._dropFile(m.text);
     // The writer too, when it came through someone else.
     for (const id of new Set([via, m.from])) this.to(id, { t: 'got', id: m.id });
-    if (!this.state.people[m.from] && m.from !== this.me.id) {
-      this.state.people[m.from] = { name: cleanName(m.name) || 'Someone', host: '', platform: '', ip: '', port: 0, seen: m.ts };
-      this.store.save();
-    }
+    if (m.from !== this.me.id && this._list(m.from, m.name, m.ts)) this.store.save();
     this.emit('message', row);
     if (this.store.hidden(row)) return;
     if (fresh) this._tell(m, live);
@@ -733,7 +831,7 @@ class Node extends EventEmitter {
     const f = await this._openFor(id, messageId, offset);
     const p = this.state.people[id];
     if (!f || !p) { f?.stream.destroy(); return this.to(id, { t: 'nofile', token, gone: !f }); }
-    const socket = this._connect(p.ip, p.port);
+    const socket = this._connectTo(id);
     socket.on('error', () => { f.stream.destroy(); this.to(id, { t: 'nofile', token }); });
     socket.once('secureConnect', async () => {
       if (peerIdOfSocket(socket) !== id) return socket.destroy(new Error('someone else answered'));
@@ -743,9 +841,8 @@ class Node extends EventEmitter {
   }
 
   _askFor(id, messageId, offset) {
-    const p = this.state.people[id];
     const direct = new Promise((resolve, reject) => {
-      const socket = this._connect(p.ip, p.port);
+      const socket = this._connectTo(id);
       let answered = false;
       socket.on('error', (e) => { if (!answered) reject(e); });
       socket.on('close', () => { if (!answered) reject(new Error('closed')); });
@@ -969,9 +1066,9 @@ class Node extends EventEmitter {
     const now = Date.now();
     // Tailscale takes a while to notice that a device has gone to sleep.
     const patience = this.net ? 180000 : 15000;
-    const people = Object.entries(this.state.people).map(([id, p]) => {
+    const people = Object.entries(this.state.people).filter(([, p]) => !p.gone).map(([id, p]) => {
       const h = this.heard.get(id);
-      return { id, ...p, removed: !!this.state.removed[id], removedBy: !!this.state.removedBy[id], status: this.links.has(id) ? 'online' : h && now - h.since > patience ? 'blocked' : 'offline', room: dmRoom(this.me.id, id) };
+      return { id, ...p, near: !!this.links.get(id)?.socket.local, removed: !!this.state.removed[id], removedBy: !!this.state.removedBy[id], status: this.links.has(id) ? 'online' : h && now - h.since > patience ? 'blocked' : 'offline', room: dmRoom(this.me.id, id) };
     });
     for (const [id, h] of this.heard) {
       if (!this.state.people[id] && !this._apart(id) && now - h.since > patience) people.push({ id, name: h.name || h.ip, email: h.email, host: '', ip: h.ip, status: 'blocked', room: dmRoom(this.me.id, id) });

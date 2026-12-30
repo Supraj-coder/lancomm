@@ -4,7 +4,7 @@
 
 | | LANComm | WANComm |
 | --- | --- | --- |
-| Works between | people on the same office network | people anywhere, over the internet |
+| Works between | people on the same office network | people anywhere, over the internet; without it, people on the same network who have met before |
 | Signing in | none | your Tailscale email |
 | Download | **[LANComm](https://github.com/supraj-s/lancomm/releases/latest)** | **[WANComm](https://github.com/supraj-s/lancomm/releases)**: the newest entry named WANComm |
 
@@ -71,6 +71,13 @@ Whoever manages the Tailscale network should know:
 - If the network approves devices by hand, approve each copy.
 - If it has its own access rules, let members reach each other on TCP 47800 and on UDP.
 - A sign-in runs out after 180 days unless that is changed. The app then asks again, and the conversations stay.
+
+### When the internet is down
+
+WANComm goes on by itself between devices on the same network, with the same people and conversations. The app says that
+Tailscale cannot be reached, and shows who is **Online on this network**. This works between people who have been online
+in WANComm at the same time at least once since version 1.1, both with 1.1 or later. Signing in, and meeting someone for
+the first time, need the internet.
 
 ## Check that it works
 

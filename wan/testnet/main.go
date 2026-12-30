@@ -46,7 +46,7 @@ func main() {
 		case strings.HasPrefix(r.URL.Path, "/auth/"):
 			for _, n := range c.AllNodes() { // signing in again renews it
 				if !n.KeyExpiry.IsZero() {
-					n.KeyExpiry = time.Time{}
+					n.KeyExpiry, n.Expired = time.Time{}, false
 					c.UpdateNode(n)
 				}
 			}
@@ -56,7 +56,7 @@ func main() {
 		case r.URL.Path == "/expire": // the sign-in of the device at this address has run out
 			for _, n := range c.AllNodes() {
 				if n.Addresses[0].Addr().String() == r.URL.Query().Get("ip") {
-					n.KeyExpiry = time.Now().Add(-time.Minute)
+					n.KeyExpiry, n.Expired = time.Now().Add(-time.Minute), true // the others are told too
 					c.UpdateNode(n)
 				}
 			}

@@ -129,7 +129,7 @@ function drawHead() {
   $('roomFace').replaceChildren(roomFace(room));
   $('roomName').textContent = roomName(room);
   $('roomSub').textContent = g ? [...g.members].map(nameOf).join(', ')
-    : p ? [{ online: 'Online', offline: 'Offline', blocked: 'Cannot be reached' }[p.status], p.email, p.platform, p.host, !link.wan && p.ip].filter(Boolean).join(', ')
+    : p ? [{ online: p.near ? 'Online on this network' : 'Online', offline: 'Offline', blocked: 'Cannot be reached' }[p.status], p.email, p.platform, p.host, !link.wan && p.ip].filter(Boolean).join(', ')
       : words().all;
   $('roomSub').title = $('roomSub').textContent;
   $('editGroup').hidden = !g?.mine;
@@ -515,6 +515,7 @@ $('callBtn').onclick = () => attempt(Calls.join(room));
 $('videoBtn').onclick = () => attempt(Calls.join(room, true));
 Calls.onchange = draw;
 Calls.onnote = toast;
+Calls.near = (id) => (id ? !!person(id)?.near : view.people.some((p) => p.near)); // no id: anyone
 Calls.onring = (r) => {
   $('ring').hidden = !r;
   if (!r) return;
@@ -654,8 +655,11 @@ function drawLink() {
   $('signBtn').textContent = signing.busy ? 'Opening your browser…' : state === 'Running' ? 'Signing in…' : 'Sign in with Tailscale';
   // A sign-in runs out after some months, and a connection comes and goes; the conversations stay.
   const lost = link.open && state !== 'Running';
+  const near = lost && view ? view.people.filter((p) => p.near).length : 0;
   $('linkNote').hidden = !lost || (state !== 'NeedsLogin' && Date.now() - connectedAt < 6000);
-  $('linkNote').replaceChildren(state === 'NeedsLogin' ? 'Tailscale needs you to sign in again. ' : state === 'NeedsMachineAuth' ? 'An admin of your Tailscale network has to approve this device.' : 'Connecting. What you write now is sent once there is a connection.',
+  $('linkNote').replaceChildren(state === 'NeedsLogin' ? 'Tailscale needs you to sign in again. ' : state === 'NeedsMachineAuth' ? 'An admin of your Tailscale network has to approve this device.'
+    : near ? `Tailscale cannot be reached. ${near === 1 ? 'One person' : `${near} people`} on this network can still be reached. The others get what you write once it is back.`
+      : 'Connecting. What you write now is sent once there is a connection.',
     state === 'NeedsLogin' ? el('button', { type: 'button', className: 'link', textContent: 'Sign in', onclick: signing }) : '');
   if (link.open && state === 'Running' && link.deviceLogin && link.deviceLogin !== link.login && !drawLink.told) {
     drawLink.told = true;
@@ -720,7 +724,11 @@ lan.on(async (type, a, b) => {
   if (type === 'problem') return toast(a);
   if (type === 'failed') { const r = rows.find((x) => x.id === a); return toast(r ? `${r.file.name} could not be downloaded. The sender may have moved it.` : 'A file could not be downloaded.'); }
   if (type === 'signal') return Calls.signal(a, b).catch((e) => console.error('call', e));
-  if (type === 'online') return Calls.online(a);
+  if (type === 'online') {
+    const p = view && person(a); // a call may start at once, and must know which way they are reached
+    if (p) p.near = b;
+    return Calls.online(a);
+  }
   if (type === 'offline') return Calls.offline(a);
   if (type === 'receipts') { for (const x of a) { const r = rows.find((y) => y.id === x.id); if (r) { Object.assign(r, x); redrawSoon(x.id); } } return; }
   if (type === 'file') { const r = rows.find((x) => x.id === a.id); if (r) { r.file = a.file; redrawRow(a.id); } return; }

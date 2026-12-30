@@ -87,7 +87,37 @@ const goTo = async (a, name) => {
 // The receipt under the last message of mine.
 const receipt = (a, text) => () => a.run(`return [...document.querySelectorAll('#log .receipt')].at(-1)?.textContent === ${JSON.stringify(text)}`);
 const sees = (a, text) => () => a.run(`return $('log').textContent.includes(${JSON.stringify(text)})`);
-const audio = (a) => a.run(`let out = []; for (const p of Calls.mine?.peers.values() || []) { let v = { state: p.pc.connectionState, energy: 0, packets: 0 }; (await p.pc.getStats()).forEach((s) => { if (s.type === 'inbound-rtp' && s.kind === 'audio') { v.energy = s.totalAudioEnergy; v.packets = s.packetsReceived; } if (s.type === 'remote-candidate') v.ip = s.address; }); out.push(v); } return out;`);
+// WANComm where Tailscale cannot be reached at all: those who know each other go on over the local network.
+async function withoutTailscale(all) {
+  const people = await all[0].run(`return view.people.map((p) => [p.id, p.email]).sort()`);
+  await Promise.all(all.map((x) => { x.expected = true; const over = new Promise((r) => x.proc.once('exit', r)); x.proc.kill(); return over; }));
+  net.stop();
+  await sleep(1500);
+  const [a, b] = await Promise.all([['Asha', 9345], ['Bilal', 9346]].map(([n, p]) => open(n, p)));
+  for (const x of [a, b]) await until(`${x.name} finds the other without Tailscale`, () => x.run(`return view.people.filter((p) => p.near && p.status === 'online').length === 1`));
+  assert.deepEqual(await a.run(`return view.people.map((p) => [p.id, p.email]).sort()`), people, 'they are the same people');
+  await until('Asha is told so', () => a.run(`return !$('linkNote').hidden && $('linkNote').textContent.includes('One person on this network')`));
+  await goTo(a, 'Bilal'); await goTo(b, 'Asha');
+  assert.match(await a.run(`return $('roomSub').textContent`), /^Online on this network, \S+@/);
+  await say(a, 'The internet is down');
+  await until('a message is read without Tailscale', receipt(a, 'Read'));
+  await a.run(`await Calls.join(room, true)`);
+  await until('a video call rings without Tailscale', () => b.run(`return !$('acceptVideo').hidden && !!Calls.ringing`));
+  await b.run(`$('acceptVideo').click()`);
+  for (const x of [a, b]) {
+    await until(`${x.name} hears it`, async () => (await audio(x)).some((v) => v.state === 'connected' && v.energy > 0.0001 && v.packets > 50));
+    await until(`${x.name} sees it`, async () => (await pictures(x)).some((v) => v.frames > 20 && v.wide > 0));
+  }
+  const { ip, by } = (await audio(a))[0];
+  console.log('     media address', ip);
+  assert.ok(!by.includes('relay'), 'and goes straight, not through Tailscale');
+  await a.shot('without-tailscale.png');
+  await a.run(`Calls.leave()`);
+  await until('and it ends for both', () => b.run(`return !Calls.mine`));
+  for (const x of [a, b]) assert.deepEqual(x.errors, [], `${x.name} logged errors`);
+}
+
+const audio = (a) => a.run(`let out = []; for (const p of Calls.mine?.peers.values() || []) { let v = { state: p.pc.connectionState, energy: 0, packets: 0 }; (await p.pc.getStats()).forEach((s) => { if (s.type === 'inbound-rtp' && s.kind === 'audio') { v.energy = s.totalAudioEnergy; v.packets = s.packetsReceived; } if (s.type === 'remote-candidate') { v.ip = s.address; (v.by ??= []).push(s.candidateType); } }); out.push(v); } return out;`);
 
 // Pictures that arrived from each of the others, and whether they are on show.
 const pictures = (a) => a.run(`let out = []; for (const [id, p] of Calls.mine?.peers || []) { let v = { frames: 0, wide: 0 }; (await p.pc.getStats()).forEach((s) => { if (s.type === 'inbound-rtp' && s.kind === 'video') { v.frames = s.framesDecoded; v.packets = s.packetsReceived; } }); v.wide = document.querySelector('#stage figure[data-id="' + id + '"] video')?.videoWidth || 0; out.push(v); } return out;`);
@@ -286,6 +316,7 @@ const pictures = (a) => a.run(`let out = []; for (const [id, p] of Calls.mine?.p
   await a.run(`$('settingsBtn').click()`); await sleep(300); await a.shot('settings.png');
 
   for (const x of [a, b, c, b2]) assert.deepEqual(x.errors, [], `${x.name} logged errors`);
+  if (net) await withoutTailscale([a, b2, c]);
   console.log('ALL PASSED');
 })().catch((e) => { console.error('FAILED', e.message); process.exitCode = 1; for (const x of apps) if (x.errors?.length) console.error(x.name, x.errors); }).finally(async () => {
   finished = true;

@@ -15,6 +15,7 @@ const Calls = {
   onchange: () => {},
   onring: () => {},
   onnote: () => {},
+  near: () => false, // whether someone is reached over the local network rather than Tailscale
 
   init(myId) {
     this.me = myId;
@@ -35,7 +36,7 @@ const Calls = {
       this.stopRing();
       let stream = null;
       const ice = await lan.ice();
-      if (!ice) return this.onnote('There is no connection yet. Try again in a moment.');
+      if (!ice && !this.near()) return this.onnote('There is no connection yet. Try again in a moment.');
       await lan.microphone();
       await lan.inCall(true);
       const deviceId = localStorage.mic ? { ideal: localStorage.mic } : undefined;
@@ -212,7 +213,12 @@ const Calls = {
     if (this.ringing?.room === room) this.stopRing();
     this.present.delete(room);
   },
-  online(id) { if (this.mine) this.announce(id); },
+  async online(id) {
+    const c = this.mine;
+    if (!c) return;
+    c.ice ||= await lan.ice().catch(() => null); // the call may have begun before there was a relay
+    if (this.mine === c) this.announce(id);
+  },
 
   async signal(from, d) {
     if (d.k === 'out') return this.gone(d.room, from);
@@ -284,7 +290,7 @@ const Calls = {
     const c = this.mine;
     this.drop(c.peers.get(id));
     // No outside STUN or TURN server: only this network's own addresses are ever tried.
-    const pc = new RTCPeerConnection(c.ice);
+    const pc = new RTCPeerConnection(this.near(id) ? { iceServers: [] } : c.ice || { iceServers: [], iceTransportPolicy: 'relay' });
     const p = { pc, session, offer, ice: [], audio: new Audio(), picture: null, state: 'connecting' };
     c.peers.set(id, p);
     c.stream?.getTracks().forEach((t) => pc.addTrack(t, c.stream));
