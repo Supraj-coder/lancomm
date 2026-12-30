@@ -85,6 +85,15 @@ the first time, need the internet.
 2. Send a message. Then paste a file: it waits above the message box until you press Enter or **Send**.
 3. Make a voice call and a video call.
 
+## Play music to the others
+
+1. On a computer, open **Everyone** or a group and press the note at the top, then **Start**. On a Mac, allow it to record audio.
+2. Start a song in Spotify, YouTube Music or any other app. Everything that computer plays is heard, until you press **Stop**.
+3. The others press **Listen**. Phones can listen too, but not play.
+
+It is heard a moment later than on the computer that plays, so in one room use headphones, or one loudspeaker for all.
+Everyone needs a version that has it.
+
 ## Update
 
 Download the new file and install it over the old one in the same way. Names and conversations stay. On a Mac, quit the

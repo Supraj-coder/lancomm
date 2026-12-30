@@ -1,5 +1,5 @@
 // Runs three real copies of the app on this computer and drives their windows: discovery,
-// messages, files, a group, and calls with sound and pictures measured at the far end.
+// messages, files, a group, music, and calls with sound and pictures measured at the far end.
 // Usage: node test/e2e.js [path to a packaged app]. With COMM_PRODUCT=wan it is WANComm, on a
 // private Tailscale network.
 const { spawn } = require('node:child_process');
@@ -122,6 +122,43 @@ const audio = (a) => a.run(`let out = []; for (const p of Calls.mine?.peers.valu
 // Pictures that arrived from each of the others, and whether they are on show.
 const pictures = (a) => a.run(`let out = []; for (const [id, p] of Calls.mine?.peers || []) { let v = { frames: 0, wide: 0 }; (await p.pc.getStats()).forEach((s) => { if (s.type === 'inbound-rtp' && s.kind === 'video') { v.frames = s.framesDecoded; v.packets = s.packetsReceived; } }); v.wide = document.querySelector('#stage figure[data-id="' + id + '"] video')?.videoWidth || 0; out.push(v); } return out;`);
 
+// The strongest tone in each channel of the music that arrives.
+const tones = (x) => x.run(`const s = Music.heard?.audio.srcObject; if (!s || Music.heard.state !== 'connected') return ''; const c = new AudioContext(); const two = c.createChannelSplitter(2); c.createMediaStreamSource(s).connect(two);
+  const ears = [0, 1].map((n) => { const m = c.createAnalyser(); m.fftSize = 4096; two.connect(m, n); return m; }); await new Promise((r) => setTimeout(r, 600));
+  const out = ears.map((m) => { const b = new Uint8Array(m.frequencyBinCount); m.getByteFrequencyData(b); const top = b.indexOf(Math.max(...b)); return b[top] > 100 ? Math.round(top * c.sampleRate / 4096 / 100) * 100 : 0; }); await c.close(); return out.join();`);
+
+// Asha plays, the others listen. The sound of the computer itself is stood in for by a tone on
+// the left and another on the right, as a machine that runs tests may have none.
+async function music(a, b, c) {
+  for (const x of [a, b, c]) await goTo(x, 'Everyone');
+  await a.run(`navigator.mediaDevices.getDisplayMedia = async () => { const c = new AudioContext(); const both = c.createChannelMerger(2); [500, 1500].forEach((hz, n) => { const o = c.createOscillator(); o.frequency.value = hz; o.connect(both, 0, n); o.start(); }); const to = c.createMediaStreamDestination(); both.connect(to); return to.stream; };`);
+  await a.run(`$('playBtn').click()`);
+  assert.equal(await a.run(`return $('play').open + ' ' + $('playTitle').textContent`), 'true Play music to Everyone');
+  await sleep(200); await a.shot('music-start.png');
+  await a.run(`$('play').querySelector('button.primary').click()`);
+  for (const x of [b, c]) await until(`${x.name} is offered the music`, () => x.run(`return !$('musicBar').hidden && $('musicText').textContent === 'Asha is playing music' && $('musicBtn').textContent === 'Listen' && $('playBtn').hidden`));
+  assert.ok(await b.run(`return !Music.heard`), 'and hears none until they ask for it');
+  for (const x of [b, c]) await x.run(`$('musicBtn').click()`);
+  for (const x of [b, c]) await until(`${x.name} hears it, left and right`, async () => await tones(x) === '500,1500');
+  await until('Asha sees how many listen', () => a.run(`return $('musicNote').textContent === '2 listening' && !Music.host.quiet`));
+  await until('and so does Bilal', () => b.run(`return $('musicNote').textContent === '2 listening'`));
+  await a.shot('music-play.png'); await b.shot('music-listen.png');
+  await b.run(`$('volume').value = 0.3; $('volume').oninput()`);
+  assert.equal(await b.run(`return Music.heard.audio.volume`), 0.3);
+  // What cannot be told apart from the music must not reach the listeners.
+  await a.run(`await Calls.join(view.people.find((p) => p.name === 'Bilal').room)`);
+  assert.equal(await a.run(`return Music.host.held + ' ' + Music.host.track.enabled + ' ' + $('musicNote').textContent`), 'true false On hold while you are in a call.');
+  await until('a call holds the music', async () => await tones(c) === '0,0');
+  await a.run(`Calls.leave()`);
+  await until('and it goes on after the call', async () => await tones(c) === '500,1500');
+  await b.run(`Music.heard.pc.close(); Object.assign(Music.heard, { state: 'failed', asked: 0 })`);
+  await until('a broken connection is made again', async () => await tones(b) === '500,1500');
+  await b.run(`$('musicBtn').click()`);
+  await until('one who stops listening is no longer sent it', () => a.run(`return Music.host.peers.size === 1 && $('musicNote').textContent === '1 listening'`));
+  await a.run(`$('musicBtn').click()`);
+  await until('it ends for all when Asha stops', async () => await c.run(`return !Music.heard && $('musicBar').hidden && $('toast').textContent === 'Asha stopped the music.'`) && await b.run(`return $('musicBar').hidden`));
+}
+
 (async () => {
   if (wan) net = await require('./testnet').testnet();
   const [a, b, c] = await Promise.all([['Asha', 9341], ['Bilal', 9342], ['Chitra', 9343]].map(([n, p]) => open(n, p)));
@@ -207,6 +244,8 @@ const pictures = (a) => a.run(`let out = []; for (const [id, p] of Calls.mine?.p
   await a.run(`Calls.leave()`);
   await until('the pictures go with the call', () => b.run(`return !Calls.mine && $('stage').hidden`));
   assert.ok(await a.run(`return $('log').textContent.includes('started a video call')`));
+
+  await music(a, b, c);
 
   for (const x of [a, b, c]) await goTo(x, 'Design');
   await a.run(`await Calls.join(room)`);

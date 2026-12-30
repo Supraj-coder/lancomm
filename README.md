@@ -68,6 +68,10 @@ claims. Each account on a device has its own identity and conversations.
   download by themselves; larger ones wait for a click.
 - **Calls** (`src/ui/call.js`): WebRTC straight between everyone in the call, UDP 47810 to 47899 on computers, no
   outside server. At most 16 people and 8 cameras, because each device sends to every other one.
+- **Music** (`src/ui/music.js`): one person in a room plays the sound of their computer, from Spotify, YouTube Music or any other
+  app, and whoever presses Listen hears it, up to 40 at once. WebRTC straight to each listener, 160 kbit/s in stereo. Everything that
+  computer plays is sent, not only the music. Where the system cannot leave out this app's own sound (Linux), the music is on hold
+  while the one who plays is in a call. Phones can listen but not play. Versions without music do not show it and otherwise work as before.
 - **Android** (`android/`, `src/android/main.js`): the same core on nodejs-mobile, the same window in a WebView, and a
   foreground service that keeps the phone reachable on Wi-Fi.
 

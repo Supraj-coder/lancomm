@@ -81,7 +81,7 @@ function roomButton(id, name, sub, off) {
   const inCall = Calls.inRoom(id).length + (Calls.mine?.room === id ? 1 : 0);
   const b = el('button', { type: 'button', className: off ? 'off' : '' },
     roomFace(id), el('span', { className: 'name', textContent: name }),
-    inCall ? el('span', { className: 'incall', textContent: 'In call' }) : el('span', { className: 'when', textContent: view.rooms[id]?.last ? when(view.rooms[id].last.at) : '' }),
+    inCall ? el('span', { className: 'incall', textContent: 'In call' }) : Music.playing(id) || Music.host?.room === id ? el('span', { className: 'incall', textContent: 'Music' }) : el('span', { className: 'when', textContent: view.rooms[id]?.last ? when(view.rooms[id].last.at) : '' }),
     el('span', { className: 'sub', textContent: sub || '' }), unread ? el('span', { className: 'count', textContent: unread }) : el('span'));
   if (unread) b.classList.add('unread');
   b.setAttribute('aria-current', id === room);
@@ -143,6 +143,9 @@ function drawHead() {
   $('callText').textContent = others ? 'Join call' : 'Call';
   $('callBtn').disabled = $('videoBtn').disabled = !others && !!p && p.status !== 'online';
   $('videoBtn').hidden = here || !active;
+  // A phone's system does not give an app the sound of the others, so a phone only listens.
+  $('playBtn').hidden = lan.platform === 'android' || !active || !!Music.host || !!Music.playing(room);
+  $('playBtn').disabled = !!p && p.status !== 'online';
   let notice = '';
   if (p?.status === 'blocked') notice = words().blocked(p);
   else if (p?.status === 'offline') notice = `${p.name} is offline. Messages will be delivered when you are both online.`;
@@ -214,7 +217,26 @@ function drawCall() {
     el('button', { type: 'button', className: 'danger', textContent: 'Leave', onclick: () => Calls.leave() }));
 }
 
-const draw = () => { if (view) { drawSidebar(); drawHead(); drawCall(); } };
+// What is played or listened to here shows in every room, as it goes on in all of them.
+function drawMusic() {
+  const { host: h, heard: l } = Music;
+  const at = h?.room || l?.room || room;
+  const from = l?.from || Music.playing(at);
+  $('musicBar').hidden = !h && !from;
+  if (!h && !from) return;
+  const n = Music.count(at);
+  const where = at === room ? '' : ` in ${roomName(at)}`;
+  $('musicText').textContent = h ? `You are playing this computer's sound${where}` : `${nameOf(from)} is playing music${where}`;
+  $('musicNote').textContent = h?.held ? 'On hold while you are in a call.'
+    : h?.quiet ? `There is no sound from this computer. Start a song${/Mac/.test(navigator.platform) ? `, and allow ${link.name} to record audio in System Settings, Privacy & Security` : ''}.`
+      : l && l.state !== 'connected' ? 'Connecting…' : n ? `${n} listening` : h ? 'Nobody is listening yet.' : '';
+  $('musicNote').title = h ? [...h.peers.keys()].map(nameOf).join(', ') : '';
+  $('volume').hidden = !l;
+  $('musicBtn').textContent = h ? 'Stop' : l ? 'Leave' : 'Listen';
+  $('musicBtn').className = h ? 'danger' : l ? '' : 'primary';
+}
+
+const draw = () => { if (view) { drawSidebar(); drawHead(); drawCall(); drawMusic(); } };
 
 // ---- conversation ----
 
@@ -332,6 +354,13 @@ async function seen() {
   if ((lan.platform === 'android' ? !window.away : document.hasFocus()) && !document.hidden && !inList() && near && await lan.markRead(room)) await refresh();
 }
 
+// Whether a person is still in a room, for music that is going on there.
+function mayHear(r, id) {
+  if (r === 'everyone') return true;
+  if (r.startsWith('d-')) return !!dmPerson(r) && !apart(dmPerson(r));
+  return !!group(r)?.active && group(r).members.includes(id);
+}
+
 async function refresh() {
   const before = view;
   view = await lan.view();
@@ -340,6 +369,7 @@ async function refresh() {
   if (lost || (apart(dmPerson(room)) && !refresh.mine)) {
     const name = before?.groups.find((g) => g.id === room)?.name || 'The group';
     Calls.closed(room);
+    Music.check(mayHear);
     if (!refresh.mine) toast(lost ? `${name} was deleted, or you were removed from it.` : 'That conversation is no longer available.');
     await openRoom('everyone', inList());
     return;
@@ -351,6 +381,7 @@ async function refresh() {
   if (apart(other)) { Calls.closed(other.room); toast('The call ended.'); }
   const inCall = Calls.mine && group(Calls.mine.room);
   if (Calls.mine?.room.startsWith('g-') && !inCall?.active) { Calls.closed(Calls.mine.room); toast('You are no longer in that group, so the call ended.'); }
+  Music.check(mayHear);
   draw();
 }
 
@@ -513,7 +544,7 @@ document.ondrop = (e) => {
 
 $('callBtn').onclick = () => attempt(Calls.join(room));
 $('videoBtn').onclick = () => attempt(Calls.join(room, true));
-Calls.onchange = draw;
+Calls.onchange = () => { Music.hold(); draw(); };
 Calls.onnote = toast;
 Calls.near = (id) => (id ? !!person(id)?.near : view.people.some((p) => p.near)); // no id: anyone
 Calls.onring = (r) => {
@@ -529,6 +560,20 @@ const answer = (video) => { const r = Calls.ringing; if (r) { openRoom(r.room); 
 $('accept').onclick = () => answer(false);
 $('acceptVideo').onclick = () => answer(true);
 $('decline').onclick = () => Calls.decline();
+
+// ---- music ----
+
+$('playBtn').onclick = () => {
+  const id = room;
+  $('playTitle').textContent = `Play music ${id.startsWith('g-') ? 'in' : 'to'} ${roomName(id)}`;
+  $('play').returnValue = 'no';
+  $('play').onclose = () => { if ($('play').returnValue === 'yes') attempt(Music.start(id)); };
+  $('play').showModal();
+};
+$('musicBtn').onclick = () => (Music.host ? Music.stop() : Music.heard ? Music.stopListening() : Music.listen(room));
+$('volume').value = localStorage.musicVolume ?? 0.7;
+$('volume').oninput = () => Music.setVolume($('volume').value);
+Object.assign(Music, { onchange: draw, onnote: toast, near: Calls.near, nameOf, inCall: () => !!Calls.mine });
 
 // ---- groups and settings ----
 
@@ -591,11 +636,13 @@ $('camera').onchange = () => { localStorage.camera = $('camera').value; if (Call
 $('signOut').onclick = async () => {
   if (!await confirmed('Sign out?', 'Others can no longer reach you here. Your conversations stay on this device for when you sign in again.', 'Sign out')) return;
   Calls.leave();
+  Music.stop();
+  Music.stopListening();
   $('settings').close();
   attempt(lan.signOut());
 };
 $('mic').onchange = () => { localStorage.mic = $('mic').value; if (Calls.mine) toast('The new microphone is used from your next call.'); };
-$('speaker').onchange = () => { localStorage.speaker = $('speaker').value; Calls.setSpeaker($('speaker').value); };
+$('speaker').onchange = () => { localStorage.speaker = $('speaker').value; Calls.setSpeaker($('speaker').value); Music.setSpeaker($('speaker').value); };
 $('autostart').onchange = () => lan.setAutostart($('autostart').checked).catch((e) => { $('autostart').checked = !$('autostart').checked; toast(e.message); });
 $('settings').onclose = () => { const n = $('setName').value.trim(); if (n && n !== view.me.name) attempt(lan.setName(n)); };
 $('welcome').oncancel = (e) => e.preventDefault();
@@ -713,7 +760,7 @@ async function redraw() {
 }
 
 lan.on(async (type, a, b) => {
-  if (type === 'reset') { Calls.leave(); return location.reload(); }
+  if (type === 'reset') { Calls.leave(); Music.stop(); return location.reload(); }
   if (type === 'link') { link = await lan.link(); drawLink(); return; }
   if (!view) return type === 'problem' || type === 'toast' ? toast(a) : undefined;
   if (type === 'change') return refresh();
@@ -723,13 +770,14 @@ lan.on(async (type, a, b) => {
   if (type === 'goto') return openRoom(a);
   if (type === 'problem') return toast(a);
   if (type === 'failed') { const r = rows.find((x) => x.id === a); return toast(r ? `${r.file.name} could not be downloaded. The sender may have moved it.` : 'A file could not be downloaded.'); }
-  if (type === 'signal') return Calls.signal(a, b).catch((e) => console.error('call', e));
+  if (type === 'signal') return (b.k === 'music' ? Music : Calls).signal(a, b).catch((e) => console.error('call', e));
   if (type === 'online') {
     const p = view && person(a); // a call may start at once, and must know which way they are reached
     if (p) p.near = b;
+    Music.online(a);
     return Calls.online(a);
   }
-  if (type === 'offline') return Calls.offline(a);
+  if (type === 'offline') { Music.offline(a); return Calls.offline(a); }
   if (type === 'receipts') { for (const x of a) { const r = rows.find((y) => y.id === x.id); if (r) { Object.assign(r, x); redrawSoon(x.id); } } return; }
   if (type === 'file') { const r = rows.find((x) => x.id === a.id); if (r) { r.file = a.file; redrawRow(a.id); } return; }
   if (type === 'message') {
@@ -752,6 +800,7 @@ lan.on(async (type, a, b) => {
   if (!link.open) return;
   view = await lan.view();
   Calls.init(view.me.id);
+  Music.init(view.me.id);
   document.body.classList.add('list');
   await openRoom('everyone', true);
   draw();
