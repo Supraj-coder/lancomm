@@ -85,6 +85,9 @@ async function start() {
   });
   if (process.platform !== 'darwin') Menu.setApplicationMenu(null);
   win.webContents.setWebRTCUDPPortRange({ min: 47810, max: 47899 });
+  // Windows does not let a socket that is tied to a network card reach the relay on this
+  // computer. This way they are tied to none.
+  if (product.wan) win.webContents.setWebRTCIPHandlingPolicy('default_public_interface_only');
   win.webContents.on('will-navigate', (e) => { if (e.url !== PAGE) e.preventDefault(); }); // it may only start itself over
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url);

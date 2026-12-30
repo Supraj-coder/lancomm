@@ -399,6 +399,12 @@ func (l *link) relay(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	at := udp.LocalAddr().(*net.UDPAddr).Port
+	// Also over TCP, on the same port, for a system whose browser part cannot send to it by UDP.
+	tcp, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", at))
+	if err != nil {
+		udp.Close()
+		return 0, err
+	}
 	allow := func(_ net.Addr, ip net.IP) bool {
 		a, ok := netip.AddrFromSlice(ip)
 		return ok && tsaddr.IsTailscaleIP(a.Unmap())
@@ -409,9 +415,11 @@ func (l *link) relay(ctx context.Context) (int, error) {
 			return turn.GenerateAuthKey(user, realm, l.cfg.Secret), user == "app"
 		},
 		PacketConnConfigs: []turn.PacketConnConfig{{PacketConn: udp, RelayAddressGenerator: far{l}, PermissionHandler: allow}},
+		ListenerConfigs:   []turn.ListenerConfig{{Listener: tcp, RelayAddressGenerator: far{l}, PermissionHandler: allow}},
 	})
 	if err != nil {
 		udp.Close()
+		tcp.Close()
 		return 0, err
 	}
 	context.AfterFunc(ctx, func() { s.Close() })
