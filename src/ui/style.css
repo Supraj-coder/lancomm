@@ -69,9 +69,23 @@ h1 { font-size: 16px; font-weight: 600; margin: 0; overflow: hidden; text-overfl
 #roomSub { margin: 0; color: var(--soft); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #callBtn { border-radius: 19px; height: 38px; margin-left: 4px; }
 #callBtn .icon { width: 17px; height: 17px; }
+#videoBtn .icon { width: 18px; height: 18px; }
+#stage { flex: 5 1 0; min-height: 0; margin: 10px 18px 0; display: grid; gap: 8px; grid-template-columns: 1fr; position: relative; }
+#stage:is([data-count="2"], [data-count="3"], [data-count="4"]) { grid-template-columns: 1fr 1fr; }
+#stage:is([data-count="5"], [data-count="6"], [data-count="7"], [data-count="8"]) { grid-template-columns: repeat(3, 1fr); }
+#stage figure { margin: 0; position: relative; min-height: 0; min-width: 0; background: #0b1220; border-radius: 16px; overflow: hidden; border: 2px solid transparent; }
+#stage figure.speaking { border-color: var(--green); }
+#stage video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+#stage .mirror video { transform: scaleX(-1); }
+#stage figcaption { position: absolute; left: 10px; bottom: 8px; background: #0b1220b3; color: #fff; font-size: 12.5px; font-weight: 500; padding: 2px 10px; border-radius: 10px; }
+/* One's own picture sits in the corner of the others', and fills the space until there are any. */
+#stage .corner { position: absolute; right: 12px; bottom: 12px; width: clamp(96px, 20%, 220px); aspect-ratio: 4 / 3; z-index: 1; border-color: #ffffff59; }
+#stage .corner video { object-fit: cover; }
+#stage .corner figcaption { display: none; }
+.watching #log { flex: 2 1 0; min-height: 90px; }
 #callBar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 18px 0; padding: 9px 10px 9px 14px; background: var(--pick); border-radius: 14px; }
 #callBar button:not(.link, .danger) { background: var(--bg); }
-#callBar .who { display: flex; flex-wrap: wrap; gap: 6px; flex: 1; }
+#callBar .who { display: flex; flex-wrap: wrap; gap: 6px; flex: 1 0 auto; max-width: 100%; }
 .chip { background: var(--bg); border: 2px solid transparent; border-radius: 16px; padding: 3px 12px; font-weight: 500; }
 .chip.speaking { border-color: var(--green); }
 .chip small { color: var(--soft); }
@@ -114,15 +128,35 @@ progress { width: 100%; height: 6px; margin-top: 10px; accent-color: var(--accen
 .mine progress { accent-color: #fff; }
 #composer { display: flex; gap: 4px; align-items: flex-end; margin: 4px 18px 16px; padding: 5px; border: 1px solid var(--line); border-radius: 25px; background: var(--side); }
 #composer:focus-within { border-color: var(--accent); }
+#files { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 18px 4px; max-height: 190px; overflow-y: auto; scrollbar-width: thin; }
+.waiting { display: flex; align-items: center; gap: 10px; max-width: 280px; padding: 7px; border: 1px solid var(--line); border-radius: 14px; background: var(--side); }
+.waiting img { width: 44px; height: 44px; object-fit: cover; border-radius: 9px; }
+.waiting div { min-width: 0; }
+.waiting b, .waiting small, #banner b, #banner small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.waiting small, #banner small { color: var(--soft); }
+.waiting button { padding: 0; width: 28px; height: 28px; flex: none; border-radius: 50%; font-size: 18px; background: none; }
+.busy { opacity: .5; }
+.watching #files { display: none; }
+#banner { position: fixed; top: 16px; right: 16px; z-index: 4; display: flex; align-items: center; gap: 12px; width: 330px; max-width: calc(100vw - 24px); padding: 11px 14px; text-align: left; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 18px; box-shadow: var(--shadow); }
+#banner > span:last-child { min-width: 0; flex: 1; }
+#banner small { font-weight: 400; margin-top: 2px; }
 #text { resize: none; max-height: 160px; border: 0; background: none; padding: 8px 6px; outline: 0; }
 #drop { position: absolute; inset: 10px; display: grid; place-items: center; border: 2px dashed var(--accent); border-radius: 18px; background: var(--bg); opacity: .95; font-size: 18px; font-weight: 600; color: var(--accent); pointer-events: none; }
-#versions { margin: 0; padding: 9px 12px; border-radius: 12px; background: var(--warn); font-size: 13px; }
+#versions, #linkNote { margin: 0; padding: 9px 12px; border-radius: 12px; background: var(--warn); font-size: 13px; }
 #toast { position: fixed; bottom: 92px; z-index: 4; left: calc(50% + 150px); transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 12px; max-width: 60vw; width: max-content; box-shadow: var(--shadow); pointer-events: none; }
 #ring { position: fixed; top: 20px; right: 20px; background: var(--bg); border: 1px solid var(--line); border-radius: 20px; padding: 18px; min-width: 270px; box-shadow: var(--shadow); z-index: 5; text-align: center; }
 #ring p { margin: 10px 0 16px; font-size: 16px; font-weight: 600; }
 #ring .face { width: 56px; height: 56px; font-size: 19px; }
 #ring .dot { display: none; }
 #ring .line button { flex: 1; }
+
+#signin { position: fixed; inset: 0; z-index: 3; background: var(--bg); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 24px; text-align: center; overflow-y: auto; }
+#signin h1 { font-size: 24px; white-space: normal; }
+#signin p { margin: 0; max-width: 430px; color: var(--soft); overflow-wrap: anywhere; }
+#signin button { padding: 12px 26px; font-size: 15px; border-radius: 14px; }
+#signin label { display: flex; gap: 10px; align-items: center; text-align: left; }
+#signNote { min-height: 1.5em; }
+#accountText { flex: 1; align-self: center; overflow-wrap: anywhere; user-select: text; }
 
 dialog { scrollbar-width: thin; border: 0; border-radius: 20px; background: var(--bg); color: var(--ink); width: 440px; padding: 24px; box-shadow: var(--shadow); }
 dialog::backdrop { background: #0b142680; }
@@ -148,11 +182,16 @@ dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 
 #confirm footer { flex-wrap: wrap; }
 @media (prefers-reduced-motion: no-preference) {
   button, .chip, #composer { transition: background-color .12s, border-color .15s; }
-  dialog[open], #ring { animation: rise .16s ease-out; }
+  dialog[open], #ring, #banner { animation: rise .16s ease-out; }
   @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
 }
 .android .desktop { display: none; }
 #back { display: none; }
+/* Where there is no room for both, the pictures come first; Show chat swaps them. */
+@media (max-width: 640px), (max-height: 760px) {
+  .watching #composer, .watching #log { display: none; }
+  .watching #callBar { margin-bottom: 12px; }
+}
 @media (max-width: 640px) {
   body { grid-template-columns: minmax(0, 1fr); font-size: 15.5px; }
   body.list main, body:not(.list) aside { display: none; }
@@ -165,8 +204,15 @@ dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 
   #roomHead { padding: 8px 10px 8px 4px; gap: 2px; }
   #roomHead .face { width: 38px; height: 38px; font-size: 13px; }
   #log { padding: 12px; }
+  #files { margin: 6px 10px 2px; }
+  #banner { left: 12px; right: 12px; top: 12px; width: auto; }
   #composer { margin: 4px 10px 12px; border-radius: 27px; }
-  #callBar, #notice { margin-left: 10px; margin-right: 10px; }
+  #callBar, #notice, #stage { margin-left: 10px; margin-right: 10px; }
+  #callBar .who { flex-basis: 100%; }
+  #callBar button { flex: 1; padding: 8px 6px; }
+  #stage:is([data-count="2"], [data-count="3"]) { grid-template-columns: 1fr; }
+  #stage:is([data-count="5"], [data-count="6"], [data-count="7"], [data-count="8"]) { grid-template-columns: 1fr 1fr; }
+  #videoBtn, #callBtn { margin-left: 2px; }
   #toast { left: 50%; max-width: 90vw; }
   #ring { left: 12px; right: 12px; top: 12px; }
   dialog { width: calc(100vw - 24px); }

@@ -49,9 +49,8 @@ public class MainActivity extends Activity {
   private WebView web;
   private boolean loaded;
   private String room;
-  private Runnable afterMicrophone;
+  private Runnable afterAsking;
   private int pickId;
-  private String pickRoom;
 
   @SuppressLint("SetJavaScriptEnabled")
   @Override protected void onCreate(Bundle state) {
@@ -71,13 +70,12 @@ public class MainActivity extends Activity {
     web.setWebViewClient(new Pages());
     web.setWebChromeClient(new WebChromeClient() {
       @Override public void onPermissionRequest(PermissionRequest r) {
+        List<String> yes = new ArrayList<>();
         for (String what : r.getResources()) {
-          if (what.equals(PermissionRequest.RESOURCE_AUDIO_CAPTURE) && granted(Manifest.permission.RECORD_AUDIO)) {
-            r.grant(new String[] {what});
-            return;
-          }
+          if (what.equals(PermissionRequest.RESOURCE_AUDIO_CAPTURE) && granted(Manifest.permission.RECORD_AUDIO)) yes.add(what);
+          if (what.equals(PermissionRequest.RESOURCE_VIDEO_CAPTURE) && granted(Manifest.permission.CAMERA)) yes.add(what);
         }
-        r.deny();
+        if (yes.isEmpty()) r.deny(); else r.grant(yes.toArray(new String[0]));
       }
     });
     setContentView(web);
@@ -111,7 +109,7 @@ public class MainActivity extends Activity {
 
   @Override public void onRequestPermissionsResult(int code, String[] p, int[] r) {
     if (code == 1) askBattery();
-    if (code == 2 && afterMicrophone != null) { afterMicrophone.run(); afterMicrophone = null; }
+    if (code == 2 && afterAsking != null) { Runnable then = afterAsking; afterAsking = null; then.run(); }
   }
 
   private void js(String code) { runOnUiThread(() -> { if (web != null) web.evaluateJavascript(code, null); }); }
@@ -130,14 +128,15 @@ public class MainActivity extends Activity {
   @Override protected void onResume() {
     super.onResume();
     LanService.visible = true;
-    js("window.shellEvent && shellEvent(['focus'])");
+    js("window.away = false; window.shellEvent && shellEvent(['focus'])");
   }
-  @Override protected void onStop() { LanService.visible = false; super.onStop(); }
+  // From the moment the app is being left: what arrives while it slides away needs its notice too.
+  @Override protected void onPause() { LanService.visible = false; js("window.away = true"); super.onPause(); }
   @Override protected void onDestroy() {
     Core.screen = null;
     LanService.visible = false;
     if (live == this) live = null;
-    setCall(false);
+    setCall(false, false, false);
     web.destroy();
     web = null;
     super.onDestroy();
@@ -147,13 +146,25 @@ public class MainActivity extends Activity {
     web.evaluateJavascript("window.goBack ? goBack() : false", v -> { if (!"true".equals(v)) moveTaskToBack(true); });
   }
 
-  private void setCall(boolean on) {
+  private void setCall(boolean on, boolean camera, boolean watching) {
+    // Nobody touches the screen while they look at each other.
+    if (camera || watching) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     AudioManager a = getSystemService(AudioManager.class);
     a.setMode(on ? AudioManager.MODE_IN_COMMUNICATION : AudioManager.MODE_NORMAL);
     if (!on) loud(false);
     if (LanService.live != null) {
-      try { LanService.live.foreground(on && granted(Manifest.permission.RECORD_AUDIO)); } catch (Exception e) { android.util.Log.w("LANComm", "service type", e); }
+      try { LanService.live.foreground(on && granted(Manifest.permission.RECORD_AUDIO), camera && granted(Manifest.permission.CAMERA)); } catch (Exception e) { android.util.Log.w("LANComm", "service type", e); }
     }
+  }
+
+  private boolean headset() {
+    for (AudioDeviceInfo d : getSystemService(AudioManager.class).getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+      int t = d.getType();
+      if (t == AudioDeviceInfo.TYPE_WIRED_HEADSET || t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || t == AudioDeviceInfo.TYPE_USB_HEADSET
+          || t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || t == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || t == 26 /* TYPE_BLE_HEADSET */) return true;
+    }
+    return false;
   }
 
   private void loud(boolean on) {
@@ -171,13 +182,28 @@ public class MainActivity extends Activity {
         switch (name) {
           case "quit": startService(new Intent(MainActivity.this, LanService.class).setAction("quit")); return;
           case "attention": case "badge": reply(id, Core.value(null)); return;
-          case "inCall": runOnUiThread(() -> { setCall(args.optBoolean(0)); reply(id, Core.value(null)); }); return;
-          case "loud": runOnUiThread(() -> { loud(args.optBoolean(0)); reply(id, Core.value(null)); }); return;
-          case "microphone":
+          case "inCall": runOnUiThread(() -> { setCall(args.optBoolean(0), args.optBoolean(1), args.optBoolean(2)); reply(id, Core.value(null)); }); return;
+          case "loud": runOnUiThread(() -> {
+            boolean leave = args.optBoolean(1) && headset(); // asked for by the app itself, not the person
+            if (!leave) loud(args.optBoolean(0));
+            reply(id, Core.value(!leave));
+          }); return;
+          case "microphone": case "camera":
             runOnUiThread(() -> {
-              if (granted(Manifest.permission.RECORD_AUDIO)) { reply(id, Core.value(true)); return; }
-              afterMicrophone = () -> reply(id, Core.value(granted(Manifest.permission.RECORD_AUDIO)));
-              requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, 2);
+              String what = name.equals("camera") ? Manifest.permission.CAMERA : Manifest.permission.RECORD_AUDIO;
+              if (granted(what)) { reply(id, Core.value(true)); return; }
+              if (afterAsking != null) { reply(id, Core.value(false)); return; }
+              afterAsking = () -> reply(id, Core.value(granted(what)));
+              requestPermissions(new String[] {what}, 2);
+            });
+            return;
+          case "signIn":
+            Core.call(name, args, r -> {
+              String url = r.optString("value");
+              if (url.startsWith("http")) {
+                try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); } catch (Exception e) { reply(id, Core.error("No browser was found to sign in with.")); return; }
+              }
+              reply(id, r);
             });
             return;
           case "setAutostart":
@@ -196,10 +222,15 @@ public class MainActivity extends Activity {
           case "pickFiles":
             runOnUiThread(() -> {
               pickId = id;
-              pickRoom = args.optString(0);
               startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), 3);
             });
             return;
+          case "unpick": { // picked, but then not sent
+            File f = new File(args.getString(0)).getCanonicalFile();
+            if (f.getParent().startsWith(new File(getFilesDir(), "data/files/sent-").getCanonicalPath()) && f.delete()) f.getParentFile().delete();
+            reply(id, Core.value(null));
+            return;
+          }
           case "open": case "reveal": new Thread(() -> reply(id, file(args.optString(0), name.equals("open")))).start(); return;
           case "markRead": if (LanService.live != null) LanService.live.seen(args.getString(0)); break;
           default:
@@ -216,17 +247,17 @@ public class MainActivity extends Activity {
     if (path == null || name == null || !new File(path).exists()) return Core.error("This file is no longer on this phone.");
     try {
       if (open) {
-        startActivity(Intent.createChooser(new Intent(Intent.ACTION_VIEW).setDataAndType(FileProvider.uri(id, name), FileProvider.type(name))
+        startActivity(Intent.createChooser(new Intent(Intent.ACTION_VIEW).setDataAndType(FileProvider.uri(MainActivity.this, id, name), FileProvider.type(name))
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null));
       } else if (Build.VERSION.SDK_INT >= 29) {
         ContentValues v = new ContentValues();
         v.put(MediaStore.Downloads.DISPLAY_NAME, name);
-        v.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/LANComm");
+        v.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + Core.name(this));
         Uri to = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
         try (InputStream in = new FileInputStream(path); OutputStream o = getContentResolver().openOutputStream(to)) { Core.copy(in, o); }
-        js("shellEvent(['toast','Saved in Downloads, in the LANComm folder.'])");
+        js("shellEvent(['toast','Saved in Downloads, in the " + Core.name(this) + " folder.'])");
       } else {
-        startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType(FileProvider.type(name)).putExtra(Intent.EXTRA_STREAM, FileProvider.uri(id, name))
+        startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType(FileProvider.type(name)).putExtra(Intent.EXTRA_STREAM, FileProvider.uri(MainActivity.this, id, name))
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null));
       }
       return Core.value(null);
@@ -238,7 +269,6 @@ public class MainActivity extends Activity {
   @Override protected void onActivityResult(int code, int result, Intent data) {
     if (code != 3) return;
     int id = pickId;
-    String to = pickRoom;
     List<Uri> uris = new ArrayList<>();
     if (result == RESULT_OK && data != null) {
       ClipData many = data.getClipData();
@@ -256,9 +286,9 @@ public class MainActivity extends Activity {
           if (!dir.mkdirs()) throw new IOException("This file could not be copied.");
           File f = new File(dir, name.replaceAll("[/\\x00]", "_"));
           try (InputStream in = getContentResolver().openInputStream(u); OutputStream o = new FileOutputStream(f)) { Core.copy(in, o); }
-          paths.put(f.getPath());
+          paths.put(new JSONObject().put("path", f.getPath()).put("name", f.getName()).put("size", f.length()));
         }
-        Core.call("sendPaths", new JSONArray().put(to).put(paths), r -> reply(id, r));
+        reply(id, Core.value(paths));
       } catch (Exception e) {
         reply(id, Core.error(e.getMessage()));
       }
@@ -267,6 +297,7 @@ public class MainActivity extends Activity {
 
   private final class Pages extends WebViewClient {
     @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+      if (PAGE.equals(r.getUrl().toString())) return false; // the page may start itself over
       String scheme = r.getUrl().getScheme();
       if (("http".equals(scheme) || "https".equals(scheme)) && !HOST.equals(r.getUrl().getHost())) {
         try { startActivity(new Intent(Intent.ACTION_VIEW, r.getUrl())); } catch (Exception e) { /* no browser */ }

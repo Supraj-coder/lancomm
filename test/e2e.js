@@ -1,6 +1,7 @@
 // Runs three real copies of the app on this computer and drives their windows: discovery,
-// messages, files, a group, and a voice call with sound measured at the far end.
-// Usage: node test/e2e.js [path to a packaged app]
+// messages, files, a group, and calls with sound and pictures measured at the far end.
+// Usage: node test/e2e.js [path to a packaged app]. With COMM_PRODUCT=wan it is WANComm, on a
+// private Tailscale network.
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -11,6 +12,8 @@ const root = path.join(__dirname, '..');
 const base = fs.mkdtempSync(path.join(os.tmpdir(), 'lancomm-e2e-'));
 const shots = process.env.SHOTS;
 const packaged = process.argv[2];
+const wan = process.env.COMM_PRODUCT === 'wan';
+let net;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const apps = [];
 let finished = false;
@@ -32,7 +35,7 @@ async function open(name, port, env = {}) {
   const bin = packaged || path.join(root, 'node_modules/electron/dist', { win32: 'electron.exe', darwin: 'Electron.app/Contents/MacOS/Electron' }[process.platform] || 'electron');
   const args = [...(packaged ? [] : [root]), `--remote-debugging-port=${port}`, ...(process.platform === 'linux' && !process.env.E2E_DISPLAY ? ['--ozone-platform=headless'] : []), '--disable-gpu', '--no-sandbox',
     '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'];
-  const proc = spawn(bin, args, { env: { ...process.env, LANCOMM_HOME: home, LANCOMM_PORT: '48800', ...env }, stdio: ['ignore', 'ignore', fs.openSync(path.join(base, `${name}.log`), 'a')] });
+  const proc = spawn(bin, args, { env: { ...process.env, LANCOMM_HOME: home, LANCOMM_PORT: '48800', ...(net && { WANCOMM_CONTROL: net.control }), ...env }, stdio: ['ignore', 'ignore', fs.openSync(path.join(base, `${name}.log`), 'a')] });
   const app = { name, proc, home };
   proc.on('exit', (code, signal) => { if (!app.expected) console.error(`${name}'s app ended by itself: ${code ?? signal}`); });
   apps.push(app);
@@ -67,7 +70,7 @@ async function open(name, port, env = {}) {
     const r = await app.cdp('Page.captureScreenshot', { format: 'png' });
     fs.writeFileSync(path.join(shots, file), Buffer.from(r.result.data, 'base64'));
   };
-  await until(`${name} is ready`, () => app.run('return typeof view === "object" && !!view'));
+  await until(`${name} is ready`, () => app.run('return typeof view === "object" && !!view || typeof link === "object" && !!link && !link.open'));
   return app;
 }
 
@@ -80,11 +83,23 @@ const goTo = async (a, name) => {
 // The receipt under the last message of mine.
 const receipt = (a, text) => () => a.run(`return [...document.querySelectorAll('#log .receipt')].at(-1)?.textContent === ${JSON.stringify(text)}`);
 const sees = (a, text) => () => a.run(`return $('log').textContent.includes(${JSON.stringify(text)})`);
-const audio = (a) => a.run(`let out = []; for (const p of Calls.mine?.peers.values() || []) { let v = { state: p.pc.connectionState, energy: 0, packets: 0 }; (await p.pc.getStats()).forEach((s) => { if (s.type === 'inbound-rtp') { v.energy = s.totalAudioEnergy; v.packets = s.packetsReceived; } if (s.type === 'remote-candidate') v.ip = s.address; }); out.push(v); } return out;`);
+const audio = (a) => a.run(`let out = []; for (const p of Calls.mine?.peers.values() || []) { let v = { state: p.pc.connectionState, energy: 0, packets: 0 }; (await p.pc.getStats()).forEach((s) => { if (s.type === 'inbound-rtp' && s.kind === 'audio') { v.energy = s.totalAudioEnergy; v.packets = s.packetsReceived; } if (s.type === 'remote-candidate') v.ip = s.address; }); out.push(v); } return out;`);
+
+// Pictures that arrived from each of the others, and whether they are on show.
+const pictures = (a) => a.run(`let out = []; for (const [id, p] of Calls.mine?.peers || []) { let v = { frames: 0, wide: 0 }; (await p.pc.getStats()).forEach((s) => { if (s.type === 'inbound-rtp' && s.kind === 'video') { v.frames = s.framesDecoded; v.packets = s.packetsReceived; } }); v.wide = document.querySelector('#stage figure[data-id="' + id + '"] video')?.videoWidth || 0; out.push(v); } return out;`);
 
 (async () => {
+  if (wan) net = await require('./testnet').testnet();
   const [a, b, c] = await Promise.all([['Asha', 9341], ['Bilal', 9342], ['Chitra', 9343]].map(([n, p]) => open(n, p)));
   for (const x of [a, b, c]) {
+    if (wan) {
+      await until(`${x.name} is asked to sign in`, () => x.run(`return !$('signin').hidden && link.state === 'NeedsLogin'`));
+      if (x === a) await a.shot('signin.png');
+      await x.run(`$('signAuto').checked = false; $('signBtn').click();`);
+      await until(`${x.name} is in`, () => x.run(`return typeof view === 'object' && !!view?.me.name && $('signin').hidden`));
+      await x.run(`await lan.setName('${x.name}')`);
+      continue;
+    }
     assert.ok(await x.run(`return $('welcome').open`), 'the welcome opens on first run');
     await x.run(`$('welcomeName').value = '${x.name}'; $('welcomeAuto').checked = false; $('welcome').querySelector('button').click();`);
   }
@@ -107,8 +122,24 @@ const audio = (a) => a.run(`let out = []; for (const p of Calls.mine?.peers.valu
   await until('and read once it is opened', receipt(a, 'Read'));
   assert.ok(!(await sees(c, 'is shown as text')()));
 
+  // What is pasted waits for Send, can be taken back, and goes with the text.
+  const paste = (names) => a.run(`const d = new DataTransfer(); for (const n of ${JSON.stringify(names)}) d.items.add(new File(['words in ' + n], n, { type: 'text/plain' })); $('text').dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }));`);
+  await paste(['keep.txt', 'drop.txt']);
+  await sleep(700);
+  assert.equal(await a.run(`return document.querySelectorAll('#files .waiting').length + ' ' + rows.some((r) => r.file)`), '2 false', 'pasted files wait');
+  await a.shot('waiting.png');
+  await a.run(`document.querySelectorAll('#files button')[1].click(); $('text').value = 'With a file'; $('text').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))`);
+  await until('Enter sends the pasted file', () => b.run(`return rows.some((r) => r.file?.name === 'keep.txt' && r.file.state === 'here') && $('log').textContent.includes('With a file')`));
+  assert.equal(await a.run(`return $('files').hidden + ' ' + rows.some((r) => r.file?.name === 'drop.txt')`), 'true false', 'and only that one');
   await a.run(`await lan.sendBytes(room, 'chart.png', Uint8Array.from(atob('${fs.readFileSync(path.join(root, 'src/ui/icon.png')).toString('base64')}'), (c) => c.charCodeAt(0)))`);
   await until('a picture arrives and is shown', () => b.run(`const i = document.querySelector('#log img'); return !!i && i.naturalWidth > 0`));
+
+  // News from a conversation that is not open shows on top, and leads there.
+  await b.run(`await openRoom('everyone'); banner({ room: ${JSON.stringify(await b.run("return view.people.find((p) => p.name === 'Asha').room"))}, title: 'Asha', body: 'over here', focused: true })`);
+  assert.equal(await b.run(`return $('banner').hidden + ' ' + $('banner').textContent.includes('over here')`), 'false true');
+  await b.shot('banner.png');
+  await b.run(`$('banner').click(); await new Promise((r) => setTimeout(r, 400))`);
+  assert.equal(await b.run(`return $('banner').hidden + ' ' + roomName(room)`), 'true Asha');
 
   await a.run(`await lan.saveGroup({ name: 'Design', members: view.people.filter((p) => ['Bilal','Chitra'].includes(p.name)).map((p) => p.id) })`);
   await until('the group reaches Chitra', () => c.run(`return view.groups.some((g) => g.name === 'Design')`));
@@ -126,11 +157,32 @@ const audio = (a) => a.run(`let out = []; for (const p of Calls.mine?.peers.valu
   await b.run(`Calls.leave()`);
   await until('hanging up ends the call for both', () => a.run(`return !Calls.mine`));
 
+  await a.run(`await Calls.join(room, true)`);
+  await until('a video call rings as one', () => b.run(`return $('ringText').textContent === 'Asha is video calling' && !$('acceptVideo').hidden`));
+  await b.run(`$('accept').click()`);
+  const moving = async (x, n) => { const p = await pictures(x); return p.filter((v) => v.frames > 20 && v.wide > 0).length === n; };
+  await until('Bilal sees Asha', () => moving(b, 1));
+  assert.equal((await a.run(`return [...$('stage').children].map((f) => f.dataset.id === view.me.id)`)).join(), 'true', 'and shows no picture, having answered without');
+  await b.run(`await Calls.camera(true)`);
+  await until('Asha sees Bilal once he turns his camera on', () => moving(a, 1));
+  await sleep(300); await a.shot('video.png');
+  await b.run(`await Calls.camera(false)`);
+  await until('and not once it is off', () => a.run(`return $('stage').children.length === 1`));
+  assert.ok((await audio(a)).some((v) => v.state === 'connected'), 'the call goes on');
+  assert.ok(await b.run(`return !Calls.mine.cam && !Calls.mine.picture`), 'the camera is let go');
+  await a.run(`Calls.leave()`);
+  await until('the pictures go with the call', () => b.run(`return !Calls.mine && $('stage').hidden`));
+  assert.ok(await a.run(`return $('log').textContent.includes('started a video call')`));
+
   for (const x of [a, b, c]) await goTo(x, 'Design');
   await a.run(`await Calls.join(room)`);
   await until('the group call rings Chitra', () => c.run(`return !!Calls.ringing`));
   await b.run(`await Calls.join(room)`); await c.run(`$('accept').click()`);
   for (const x of [a, b, c]) await until(`${x.name} hears both others`, async () => (await audio(x)).filter((v) => v.state === 'connected' && v.energy > 0.0001).length === 2);
+  await Promise.all([a, b, c].map((x) => x.run(`await Calls.camera(true)`)));
+  for (const x of [a, b, c]) await until(`${x.name} sees both others`, () => moving(x, 2));
+  assert.ok(await a.run(`return [...Calls.mine.peers.values()].every((p) => p.pc.getTransceivers().find((t) => t.receiver.track.kind === 'video').sender.getParameters().encodings[0].maxBitrate === 1.5e6)`), 'the upload is shared among them');
+  await a.shot('group-video.png');
   await say(c, 'Joining from my desk'); await until('chat works during the call', sees(a, 'Joining from my desk'));
   await a.shot('group-call.png');
   const at = (width, height, mobile) => a.cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
@@ -141,7 +193,7 @@ const audio = (a) => a.run(`let out = []; for (const p of Calls.mine?.peers.valu
   await at(1080, 720, false); await sleep(200); await a.shot('wide.png');
   await at(400, 780, true); await sleep(200); await a.shot('narrow.png');
   await a.run('showList()'); await sleep(200); await a.shot('narrow-list.png');
-  await a.run(`document.body.classList.remove('list')`); await a.cdp('Emulation.clearDeviceMetricsOverride', {});
+  await a.run(`document.body.classList.remove('list'); await Calls.camera(false)`); await b.run(`await Calls.camera(false)`); await c.run(`await Calls.camera(false)`); await a.cdp('Emulation.clearDeviceMetricsOverride', {});
   await a.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] }); await sleep(200); await a.shot('dark.png');
   await a.cdp('Emulation.setEmulatedMedia', { features: [] });
   await a.run(`Calls.leave()`);
@@ -162,7 +214,7 @@ const audio = (a) => a.run(`let out = []; for (const p of Calls.mine?.peers.valu
   await until('pressing Enter twice sends once', sees(a, 'only once'));
   await sleep(300);
   assert.deepEqual(await a.run(`return [rows.filter((r) => r.text === 'only once').length, $('text').value]`), [1, 'the next one']);
-  await a.run(`$('text').value = ''; await sending(Promise.resolve())`);
+  await a.run(`$('text').value = ''; await sendAll(room, [])`);
   assert.ok(await a.run(`return !!$('attach').querySelector('svg')`), 'the attach button keeps its icon');
   await goTo(a, 'Everyone');
   const began = Date.now();
@@ -179,7 +231,9 @@ const audio = (a) => a.run(`let out = []; for (const p of Calls.mine?.peers.valu
   await say(b, 'For later');
   await goTo(b, 'Everyone'); await say(b, 'Unseen on the phone');
   await until('a message while the phone shows its list is unread', async () => (await everyone()) === 1);
-  await a.run('setTimeout(() => location.reload(), 50)'); await sleep(1500);
+  await a.run('window.before = true; setTimeout(() => location.reload(), 50)');
+  await until('the window can start over', () => a.run('return !window.before && !!view').catch(() => false));
+  await sleep(700);
   assert.equal(await everyone(), 1, 'and still is after the app starts again');
   await a.cdp('Emulation.clearDeviceMetricsOverride', {});
   await goTo(a, 'Design'); await goTo(b, 'Design');
@@ -233,6 +287,7 @@ const audio = (a) => a.run(`let out = []; for (const p of Calls.mine?.peers.valu
   finished = true;
   // Until they are gone, their ports are not free for the next run.
   await Promise.all(apps.map((x) => { x.expected = true; if (x.proc.exitCode !== null || x.proc.signalCode) return null; const over = new Promise((r) => x.proc.once('exit', r)); x.proc.kill(); return Promise.race([over, sleep(8000)]); }));
+  net?.stop();
   await sleep(500);
   if (!process.exitCode) fs.rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); else console.error('logs in', base);
   process.exit();

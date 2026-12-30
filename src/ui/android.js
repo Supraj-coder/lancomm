@@ -14,7 +14,7 @@ if (!window.lan) {
   };
   window.shellEvent = (args) => listener(...args);
   const names = ['view', 'page', 'sendText', 'logCall', 'saveGroup', 'deleteGroup', 'leaveGroup', 'removeRoom', 'deleteMessage', 'removePerson', 'restorePerson', 'quit', 'download', 'open', 'reveal', 'markRead', 'setName', 'addAddress',
-    'signal', 'settings', 'setAutostart', 'pickFiles', 'attention', 'microphone', 'badge', 'inCall', 'loud'];
+    'signal', 'settings', 'setAutostart', 'pickFiles', 'unpick', 'sendPaths', 'attention', 'microphone', 'badge', 'inCall', 'loud', 'link', 'signIn', 'signOut', 'ice', 'camera'];
   window.lan = Object.fromEntries(names.map((x) => [x, call(x)]));
   const sendBase64 = call('sendBase64');
   lan.sendBytes = (room, name, bytes) => {

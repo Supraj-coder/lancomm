@@ -3,3 +3,5 @@ dist/
 .cache/
 android/assets/
 android/out.*/
+android/wan/
+android/look/

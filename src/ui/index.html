@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' lanfile:; media-src 'self' blob: mediastream:">
-<title>LANComm</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: lanfile:; media-src 'self' blob: mediastream:">
+<title></title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -14,6 +14,7 @@
   <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20l1-4.5L16.5 4a2.1 2.1 0 0 1 3 0l.5.5a2.1 2.1 0 0 1 0 3L8.5 19 4 20zM14.5 6l3.5 3.5"/></symbol>
   <symbol id="i-bin" viewBox="0 0 24 24"><path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l.8 12.5h9.4L17.5 7M10.2 11v5M13.8 11v5"/></symbol>
   <symbol id="i-phone" viewBox="0 0 24 24"><path d="M6 3.5h3l1.7 4.3-2.2 1.7a12 12 0 0 0 6 6l1.7-2.2 4.3 1.7v3a2 2 0 0 1-2.2 2A16.5 16.5 0 0 1 4 5.7 2 2 0 0 1 6 3.5z"/></symbol>
+  <symbol id="i-video" viewBox="0 0 24 24"><rect x="2.8" y="6" width="12.7" height="12" rx="2.6"/><path d="M15.5 10.6l5.7-3.4v9.6l-5.7-3.4"/></symbol>
   <symbol id="i-clip" viewBox="0 0 24 24"><path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.4 3.4 0 0 1 4.8 4.8l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></symbol>
   <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 20V5M5.5 11.5L12 5l6.5 6.5"/></symbol>
   <symbol id="i-people" viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3.3"/><path d="M2.8 19.5c.4-3.6 2.9-5.5 6.2-5.5s5.8 1.9 6.2 5.5M15.5 5.5a3.2 3.2 0 0 1 0 6M17.5 14.4c2.2.7 3.5 2.4 3.7 5.1"/></symbol>
@@ -27,6 +28,7 @@
 <aside>
   <header id="me"><button id="settingsBtn" title="Your name and settings"></button></header>
   <input id="search" type="search" placeholder="Find a person or group" aria-label="Find a person or group">
+  <p id="linkNote" role="status" hidden></p>
   <p id="versions" hidden></p>
   <nav id="rooms"></nav>
 </aside>
@@ -38,46 +40,63 @@
     <button id="editGroup" class="round" title="Edit group" aria-label="Edit group" hidden><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg></button>
     <button id="removeBtn" class="round" title="Delete" aria-label="Delete"><svg class="icon" aria-hidden="true"><use href="#i-bin"/></svg></button>
     <button id="callBtn" class="primary"><svg class="icon" aria-hidden="true"><use href="#i-phone"/></svg><span id="callText">Call</span></button>
+    <button id="videoBtn" class="primary round" title="Video call" aria-label="Video call"><svg class="icon" aria-hidden="true"><use href="#i-video"/></svg></button>
   </header>
+  <section id="stage" aria-label="Video" hidden></section>
   <section id="callBar" hidden></section>
   <section id="notice" hidden></section>
   <ol id="log"></ol>
+  <div id="files" aria-label="Files to send" hidden></div>
   <form id="composer">
     <button type="button" id="attach" class="round" title="Attach files" aria-label="Attach files"><svg class="icon" aria-hidden="true"><use href="#i-clip"/></svg></button>
     <textarea id="text" rows="1" placeholder="Write a message" aria-label="Message"></textarea>
     <button class="primary round" title="Send" aria-label="Send"><svg class="icon" aria-hidden="true"><use href="#i-send"/></svg></button>
   </form>
-  <div id="drop" hidden>Drop files to send them here</div>
+  <div id="drop" hidden>Drop files here to add them to your message</div>
 </main>
+<button id="banner" type="button" hidden></button>
 <div id="toast" role="status" hidden></div>
 <div id="ring" role="alertdialog" aria-label="Incoming call" hidden>
   <span id="ringFace"></span>
   <p id="ringText"></p>
-  <div class="line"><button id="decline" class="danger">Decline</button><button id="accept" class="primary">Answer</button></div>
+  <div class="line"><button id="decline" class="danger">Decline</button><button id="accept" class="primary">Answer</button><button id="acceptVideo" class="primary" hidden>With video</button></div>
 </div>
 
 <dialog id="welcome"><form method="dialog">
   <img src="icon.png" alt="" width="64" height="64">
-  <h2>Welcome to LANComm</h2>
-  <p>Everyone on this network who has LANComm open will see you under this name.</p>
+  <h2>Welcome to <span data-app></span></h2>
+  <p>Everyone on this network who has <span data-app></span> open will see you under this name.</p>
   <label>Your name <input id="welcomeName" maxlength="40" required autofocus></label>
   <label class="check"><input type="checkbox" id="welcomeAuto" checked> Start with this device, so messages reach you</label>
   <footer><button class="primary">Start</button></footer>
 </form></dialog>
 
+<section id="signin" hidden>
+  <img src="icon.png" alt="" width="72" height="72">
+  <h1>Welcome to <span data-app></span></h1>
+  <p id="signText"></p>
+  <button id="signBtn" class="primary">Sign in with Tailscale</button>
+  <label class="check"><input type="checkbox" id="signAuto" checked> Start with this device, so messages and calls reach you</label>
+  <p id="signNote" class="small" role="status"></p>
+</section>
+
 <dialog id="settings"><form method="dialog">
   <h2>Settings</h2>
+  <fieldset id="account" hidden><legend>Tailscale account</legend>
+    <div class="line"><span id="accountText"></span><button type="button" id="signOut">Sign out</button></div>
+  </fieldset>
   <label>Your name <input id="setName" maxlength="40" required></label>
   <label class="desktop">Microphone <select id="mic"></select></label>
   <label class="desktop">Speaker <select id="speaker"></select></label>
+  <label class="desktop">Camera <select id="camera"></select></label>
   <label class="check"><input type="checkbox" id="autostart"> Start with this device</label>
   <fieldset><legend>Someone missing?</legend>
-    <p>Ask them for the address shown in their settings and add it here.</p>
+    <p id="addText">Ask them for the address shown in their settings and add it here.</p>
     <div class="line"><input id="addIp" placeholder="192.168.1.20" aria-label="Address"><button type="button" id="addIpBtn">Add</button></div>
   </fieldset>
   <fieldset id="removedBox" hidden><legend>Removed people</legend><div id="removed"></div></fieldset>
   <p id="about"></p>
-  <footer><button type="button" id="quit">Quit LANComm</button><button class="primary">Done</button></footer>
+  <footer><button type="button" id="quit">Quit <span data-app></span></button><button class="primary">Done</button></footer>
 </form></dialog>
 
 <dialog id="confirm"><form method="dialog">

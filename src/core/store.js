@@ -4,6 +4,7 @@
 // {g, room, ts} a message removed here, kept by id so that others do not send it back.
 const fs = require('node:fs');
 const path = require('node:path');
+const { name } = require('../product');
 
 const SYNC_WINDOW = 30 * 864e5;
 const SYNC_MAX = 3000;
@@ -155,7 +156,7 @@ class Store {
         this.failing = false;
       } catch (e) {
         // A full disk, most likely. Try again later, and say so once.
-        if (!this.failing) this.onproblem?.(`LANComm could not save to this device's disk: ${e.code === 'ENOSPC' ? 'it is full' : e.message}.`);
+        if (!this.failing) this.onproblem?.(`${name} could not save to this device's disk: ${e.code === 'ENOSPC' ? 'it is full' : e.message}.`);
         this.failing = true;
         this.timer = setTimeout(() => { this.timer = null; this.save(); }, 15000);
       }

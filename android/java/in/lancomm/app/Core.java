@@ -32,6 +32,11 @@ final class Core {
 
   static { System.loadLibrary("node"); System.loadLibrary("shim"); }
   private static native int startNode(String[] args);
+  /** WANComm only: puts the app on Tailscale. */
+  private static native void startWan(String settings);
+
+  /** LANComm or WANComm. */
+  static String name(Context c) { return c.getApplicationInfo().loadLabel(c.getPackageManager()).toString(); }
 
   private static boolean started;
   private static OutputStream out;
@@ -62,6 +67,8 @@ final class Core {
     if (downloads == null) downloads = new File(files, "downloads");
     JSONObject opts = new JSONObject().put("socket", sock.getPath()).put("dir", new File(files, "data").getPath())
         .put("downloads", downloads.getPath()).put("host", Build.MODEL)
+        .put("net", Network.now(ctx)).put("control", ctx.getSharedPreferences("app", 0).getString("control", ""))
+        .put("port", ctx.getSharedPreferences("app", 0).getInt("port", 0)) // both are only ever set by the tests
         .put("device", Settings.Secure.getString(ctx.getContentResolver(), Settings.Secure.ANDROID_ID));
     Thread node = new Thread(null, () -> {
       int code = startNode(new String[] {"node", js.getPath(), opts.toString()});
@@ -82,6 +89,7 @@ final class Core {
         if (r != null) r.done(m.getJSONObject("reply"));
         continue;
       }
+      if (m.has("wan")) startWan(m.getJSONObject("wan").toString());
       if (m.has("log")) Log.i("LANComm", m.getString("log"));
       Listener a = service, b = screen;
       if (a != null) a.message(m);
