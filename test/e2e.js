@@ -96,7 +96,7 @@ const pictures = (a) => a.run(`let out = []; for (const [id, p] of Calls.mine?.p
       await until(`${x.name} is asked to sign in`, () => x.run(`return !$('signin').hidden && link.state === 'NeedsLogin'`));
       if (x === a) await a.shot('signin.png');
       await x.run(`$('signAuto').checked = false; $('signBtn').click();`);
-      await until(`${x.name} is in`, () => x.run(`return !!view?.me.name && $('signin').hidden`));
+      await until(`${x.name} is in`, () => x.run(`return typeof view === 'object' && !!view?.me.name && $('signin').hidden`));
       await x.run(`await lan.setName('${x.name}')`);
       continue;
     }
